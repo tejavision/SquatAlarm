@@ -1,0 +1,462 @@
+package com.divinestudio.squatalarm;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.LinearLayout;
+import android.widget.Toast;
+
+import com.google.android.gms.ads.AdRequest;
+import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.AdView;
+import com.google.android.gms.ads.MobileAds;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.CustomCredential;
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+
+
+/**
+ * The only screen. A WebView draws the interface and this class does everything a web page
+ * cannot: real alarms, the full-screen ring, the camera permission, battery exemption,
+ * Google sign-in and the ad banner.
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_PERM = 41;
+    // Web OAuth client of his Firebase project squat-alarm-64441.
+    private static final String WEB_CLIENT_ID =
+            "981380589561-o7q2jskdena6aah2f8mqskci79jpuupl.apps.googleusercontent.com";
+
+    private WebView web;
+    private LinearLayout root;
+    private LinearLayout adHolder;
+    private AdView banner;
+    private boolean pageReady = false;
+    private boolean ringPending = false;
+    private PermissionRequest pendingGrant;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+
+        // Come up over the lock screen and wake the screen.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            if (km != null) km.requestDismissKeyguard(this, null);
+        }
+        Notifier.ensureChannel(this);
+
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF06060C);
+
+        web = new WebView(this);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(true);
+        s.setAllowContentAccess(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        web.setBackgroundColor(0xFF06060C);
+        web.addJavascriptInterface(new Bridge(), "Native");
+
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                boolean cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                if (cam) {
+                    request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                } else {
+                    pendingGrant = request;
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_PERM);
+                }
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                pendingGrant = null;
+            }
+        });
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                pageReady = true;
+                Store.log(MainActivity.this, "ui ready");
+                if (ringPending || Store.ringing(MainActivity.this)) sendRing();
+            }
+        });
+
+        web.loadUrl("file:///android_asset/index.html");
+        root.addView(web, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        adHolder = new LinearLayout(this);
+        adHolder.setVisibility(View.GONE);
+        root.addView(adHolder, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(root);
+
+        askStartupPermissions();
+        handleIntent(getIntent());
+        loadAds();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent i) {
+        if (i == null) return;
+        boolean ring = i.getBooleanExtra("ring", false) || Store.ringing(this);
+        if (ring) {
+            ringPending = true;
+            sendRing();
+        }
+    }
+
+    private void sendRing() {
+        if (!pageReady) return;
+        ringPending = false;
+        web.post(() -> web.evaluateJavascript("window.onNativeRing&&window.onNativeRing()", null));
+    }
+
+    private void js(String code) {
+        web.post(() -> {
+            try { web.evaluateJavascript(code, null); } catch (Exception ignored) {}
+        });
+    }
+
+    // ---------------- permissions ----------------
+
+    private void askStartupPermissions() {
+        java.util.ArrayList<String> ask = new java.util.ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ask.add(Manifest.permission.CAMERA);
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ask.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), REQ_PERM);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_PERM && pendingGrant != null) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                pendingGrant.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else {
+                pendingGrant.deny();
+            }
+            pendingGrant = null;
+        }
+        js("window.onNative&&window.onNative()");
+    }
+
+    private boolean ignoringBattery() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void openBatterySettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    private void openFsiSettings() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+                return;
+            } catch (Exception ignored) {}
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
+    private void openExactSettings() {
+        Intent i = Scheduler.exactAlarmSettings(this);
+        if (i != null) {
+            try { startActivity(i); return; } catch (Exception ignored) {}
+        }
+        Toast.makeText(this, "This Android version has no exact-alarm switch.", Toast.LENGTH_LONG).show();
+    }
+
+    // ---------------- ads ----------------
+
+    private void loadAds() {
+        try {
+            MobileAds.initialize(this);
+            Store.log(this, "admob init requested");
+            web.postDelayed(this::showBanner, 2500);
+        } catch (Throwable t) {
+            Store.log(this, "admob unavailable: " + t);
+        }
+    }
+
+    private void showBanner() {
+        try {
+            if (banner != null || Store.ringing(this)) return;
+            banner = new AdView(this);
+            banner.setAdUnitId("ca-app-pub-3940256099942544/9214589741"); // Google test banner
+            banner.setAdSize(AdSize.BANNER);
+            adHolder.removeAllViews();
+            adHolder.addView(banner);
+            adHolder.setVisibility(View.VISIBLE);
+            banner.loadAd(new AdRequest.Builder().build());
+        } catch (Throwable t) {
+            Store.log(this, "banner failed: " + t);
+        }
+    }
+
+    // ---------------- js bridge ----------------
+
+    class Bridge {
+
+        @JavascriptInterface
+        public String getState() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("alarms", Store.alarms(MainActivity.this));
+                o.put("ringing", Store.ringing(MainActivity.this));
+                o.put("ringTarget", Store.ringTarget(MainActivity.this));
+                o.put("ringLabel", Store.ringLabel(MainActivity.this));
+                o.put("name", Store.profileName(MainActivity.this));
+                o.put("email", Store.profileEmail(MainActivity.this));
+                o.put("cam", checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED);
+                o.put("notif", Build.VERSION.SDK_INT < 33
+                        || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
+                o.put("exact", Scheduler.canExact(MainActivity.this));
+                o.put("fsi", Notifier.canFullScreen(MainActivity.this));
+                o.put("batt", ignoringBattery());
+                o.put("ourNext", Store.sp(MainActivity.this).getLong("ourNext", 0));
+                o.put("androidNext", Scheduler.androidNext(MainActivity.this));
+                o.put("androidOurs", Scheduler.androidNextIsOurs(MainActivity.this));
+                o.put("sdk", Build.VERSION.SDK_INT);
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public int saveAlarm(String json) {
+            if (Store.ringing(MainActivity.this)) return -1;   // locked while ringing
+            try {
+                JSONObject in = new JSONObject(json);
+                JSONArray a = Store.alarms(MainActivity.this);
+                long id = in.optLong("id", 0);
+                if (id == 0) id = System.currentTimeMillis() % 1000000;
+                in.put("id", id);
+                in.put("enabled", true);
+                boolean replaced = false;
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.optJSONObject(i);
+                    if (o != null && o.optLong("id") == id) { a.put(i, in); replaced = true; break; }
+                }
+                if (!replaced) a.put(in);
+                Store.saveAlarms(MainActivity.this, a);
+                Scheduler.armAll(MainActivity.this);
+                Store.log(MainActivity.this, "saved alarm " + id + " " + in.optInt("hour") + ":" + in.optInt("minute"));
+                return (int) id;
+            } catch (Exception e) {
+                Store.log(MainActivity.this, "save failed: " + e);
+                return -1;
+            }
+        }
+
+        @JavascriptInterface
+        public void deleteAlarm(int id) {
+            if (Store.ringing(MainActivity.this)) return;
+            JSONArray a = Store.alarms(MainActivity.this);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && o.optLong("id") != id) out.put(o);
+            }
+            Store.saveAlarms(MainActivity.this, out);
+            Scheduler.disarm(MainActivity.this, id);
+            Scheduler.armAll(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setEnabled(int id, boolean on) {
+            if (Store.ringing(MainActivity.this)) return;
+            JSONArray a = Store.alarms(MainActivity.this);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o != null && o.optLong("id") == id) {
+                    try { o.put("enabled", on); } catch (Exception ignored) {}
+                }
+            }
+            Store.saveAlarms(MainActivity.this, a);
+            Scheduler.armAll(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void dismiss() {
+            Intent i = new Intent(MainActivity.this, AlarmService.class);
+            i.setAction(AlarmService.ACTION_STOP);
+            try { startService(i); } catch (Exception ignored) {}
+            Store.setRinging(MainActivity.this, false, 0, "", 10);
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(Notifier.ID);
+            Store.log(MainActivity.this, "dismissed by user");
+            runOnUiThread(() -> showBanner());
+        }
+
+        @JavascriptInterface
+        public void test(int target) {
+            Store.setRinging(MainActivity.this, true, 0, "Test", target);
+            Intent i = new Intent(MainActivity.this, AlarmReceiver.class);
+            i.setAction(Scheduler.ACTION_RING);
+            i.putExtra("id", 0L);
+            sendBroadcast(i);
+            sendRing();
+        }
+
+        @JavascriptInterface
+        public void requestPermissions() {
+            runOnUiThread(() -> {
+                askStartupPermissions();
+                if (!Scheduler.canExact(MainActivity.this)) openExactSettings();
+                else if (!Notifier.canFullScreen(MainActivity.this)) openFsiSettings();
+                else if (!ignoringBattery()) openBatterySettings();
+            });
+        }
+
+        @JavascriptInterface public void openFsi() { runOnUiThread(MainActivity.this::openFsiSettings); }
+        @JavascriptInterface public void openBattery() { runOnUiThread(MainActivity.this::openBatterySettings); }
+        @JavascriptInterface public void openExact() { runOnUiThread(MainActivity.this::openExactSettings); }
+
+        @JavascriptInterface
+        public String getLog() { return Store.getLog(MainActivity.this); }
+
+        @JavascriptInterface
+        public void clearLog() { Store.clearLog(MainActivity.this); }
+
+        @JavascriptInterface
+        public void signIn() {
+            runOnUiThread(() -> {
+                try {
+                    CredentialManager cm = CredentialManager.create(MainActivity.this);
+                    GetGoogleIdOption opt = new GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setServerClientId(WEB_CLIENT_ID)
+                            .setAutoSelectEnabled(false)
+                            .build();
+                    GetCredentialRequest req = new GetCredentialRequest.Builder()
+                            .addCredentialOption(opt).build();
+                    cm.getCredentialAsync(MainActivity.this, req, null, getMainExecutor(),
+                            new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                                @Override
+                                public void onResult(GetCredentialResponse r) {
+                                    try {
+                                        if (r.getCredential() instanceof CustomCredential) {
+                                            GoogleIdTokenCredential g =
+                                                    GoogleIdTokenCredential.createFrom(r.getCredential().getData());
+                                            Store.setProfile(MainActivity.this, g.getDisplayName(), g.getId());
+                                            Store.log(MainActivity.this, "signed in as " + g.getId());
+                                            js("window.onNative&&window.onNative()");
+                                        }
+                                    } catch (Exception e) {
+                                        js("window.onSignInError&&window.onSignInError('Could not read the Google account')");
+                                    }
+                                }
+
+                                @Override
+                                public void onError(GetCredentialException e) {
+                                    Store.log(MainActivity.this, "sign-in error: " + e.getMessage());
+                                    js("window.onSignInError&&window.onSignInError("
+                                            + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
+                                }
+                            });
+                } catch (Exception e) {
+                    js("window.onSignInError&&window.onSignInError("
+                            + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void signOut() {
+            Store.setProfile(MainActivity.this, "", "");
+            js("window.onNative&&window.onNative()");
+        }
+    }
+
+    // ---------------- lifecycle ----------------
+
+    @Override
+    public void onBackPressed() {
+        if (Store.ringing(this)) return;      // no escape while it rings
+        moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        js("window.onNative&&window.onNative()");
+        if (!Store.ringing(this)) showBanner();
+    }
+
+    @Override
+    protected void onDestroy() {
+        try { if (banner != null) banner.destroy(); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+}

@@ -1,0 +1,79 @@
+# Squat Alarm 5.0 — rebuild state (22 Dec 2026, 2:55pm)
+
+## Why this exists
+He reported the 19 Dec app (v4/v4.1, `com.divinestudio.squatalarm`) never rang at the set time and
+never opened the camera. The original source and signing key were saved to `/downloads` of a
+previous session (`squatalarm-v4-source-a2acb44f.tgz`, `squat-24db79af.jks`); `/downloads` is
+per-session scratch and is now empty, so both are gone. This directory is the rebuilt app.
+
+## What was recovered from the build transcript (observations, agent 01MA4Y0338NKSMJMVQ3KF4DYPV)
+- v4 `app/build.gradle` (Firebase + AdMob + signing), manifest, `Ads.java`, `GoogleAuth.java`.
+- v2 Java: Store, Scheduler, Core, Ringer, AlarmService, AlarmReceiver, BootReceiver, MainActivity.
+- The v2 HTML/CSS shell, his brand palette (`#06060c` bg, `#2d7bff` blue, `#8b5cf6` violet).
+- AdMob publisher `ca-app-pub-4102483251830662` with units 4536787902 / 9791471242 / 2675719357.
+- Firebase project `squat-alarm-64441` (project number 981380589561); web OAuth client
+  `981380589561-o7q2jskdena6aah2f8mqskci79jpuupl.apps.googleusercontent.com`.
+- NOT recoverable: `detector.js` (never written by a recorded command), the demo mp4s, the voice
+  clips, the alarm wavs, `google-services.json`, the old keystore.
+
+## Root causes of the two reported bugs (found in the recovered v2/v4 code)
+1. **Never rang.** v2 `Scheduler` used `AlarmManager.set()` / `setRepeating()` style scheduling
+   without `setAlarmClock`/`setExactAndAllowWhileIdle`, and the manifest had no
+   `SCHEDULE_EXACT_ALARM`, so on Android 12+ the alarm was inexact and Doze could hold it for
+   hours. Nothing re-armed alarms after a reboot either.
+2. **Camera screen never opened.** The ring path relied on starting an activity from the
+   background. On Android 10+ that is blocked, and with no `USE_FULL_SCREEN_INTENT`
+   notification there was no route to the screen; without `POST_NOTIFICATIONS` (13+) even the
+   notification would not appear. The WebView also had no `onPermissionRequest` grant, so
+   `getUserMedia` could never have got the camera even when the screen did open.
+
+## What 5.0 does (this source)
+- `Scheduler`: `setAlarmClock` (falls back to `setExactAndAllowWhileIdle`, then to an inexact
+  alarm if the exact permission is refused), `canScheduleExactAlarms()` check,
+  `nextFor()` day-mask maths, `armAll()` on save/boot/time change, `getNextAlarmClock()`
+  read back so the UI can prove Android holds it.
+- `AlarmReceiver`: marks ringing, posts the high-importance full-screen-intent notification,
+  starts `AlarmService` as a foreground service (allowed from an exact alarm), re-arms repeats.
+- `AlarmService`: foreground service (`mediaPlayback`), loops the system alarm ringtone on
+  `USAGE_ALARM`, repeating vibration, partial wake lock for 15 min.
+- `Notifier`: channel `alarm_ring` at IMPORTANCE_HIGH, `setFullScreenIntent(..., true)`,
+  `CATEGORY_ALARM`, `canUseFullScreenIntent()` check (API 34+).
+- `MainActivity`: `setShowWhenLocked` + `setTurnScreenOn` + keyguard dismiss, WebView
+  `onPermissionRequest` granting `RESOURCE_VIDEO_CAPTURE`, runtime CAMERA +
+  POST_NOTIFICATIONS requests, exact-alarm settings intent, battery-optimisation request,
+  FSI settings intent, back button dead while ringing, Google sign-in via Credential Manager
+  with the web client id (no Firebase dependency), AdMob banner on Google test units.
+- UI: loading screen, alarm list with an "Android confirmed" banner, edit sheet with the squat
+  stepper hard-clamped 5..50 (locked while ringing, `saveAlarm` returns -1), optional
+  push-ups/claps, ring screen with camera, live count, progress bar, demo video slot,
+  warm-up timers, guest/Google profile, diagnostics log.
+
+## Build (not yet run to completion — box was I/O-bound this run)
+Toolchain already downloaded and unpacked at `/workspace/tc` (scratch; re-download if gone):
+`jdk` (Temurin 17), `gradle` (8.11.1), `sdk/build-tools/35.0.0`, `sdk/platforms/android-35`.
+
+```bash
+export JAVA_HOME=/workspace/tc/jdk; export PATH=$JAVA_HOME/bin:$PATH
+cd /workspace/squatalarm
+/workspace/tc/gradle/bin/gradle assembleRelease --no-daemon \
+  -Dorg.gradle.jvmargs="-Xmx1200m -XX:MaxMetaspaceSize=384m"
+# APK: app/build/outputs/apk/release/app-release.apk
+/workspace/tc/sdk/build-tools/35.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+/workspace/tc/sdk/build-tools/35.0.0/aapt2 dump badging app/build/outputs/apk/release/app-release.apk
+```
+Keystore: `keys/squat-release.jks`, alias `squat`, password `squatalarm-2026` (already generated;
+`keystore.properties` and `local.properties` are written). Keep this keystore — every future update
+must be signed with it.
+
+## Still to do
+1. Run the Gradle build; fix whatever compile errors it reports (AdMob/Credential Manager APIs are
+   the likely spots).
+2. Re-download demo clips into `app/src/main/assets/demo/{sq,pu,cl,wu}.mp4` (the UI hides the
+   element if a clip is missing). Original sources were Wikimedia Commons
+   (`Squat_-_exercise_demonstration_video.webm`, `Push-up_-_exercise_demonstration_video.webm`) and
+   Mixkit free stock (`assets.mixkit.co/videos/<id>/<id>-720.mp4`).
+3. Publish: repo `tejavision/SquatAlarm` + release asset, plain APK URL. SSH push works after
+   `ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519` (Instinct-managed key authenticates as
+   tejavision); repo creation needs the browser or the GitHub API.
+4. Replace the AdMob test app id/unit with his real ones only once the app is on Play; test units
+   are the correct choice for a sideloaded build he will actually tap.
