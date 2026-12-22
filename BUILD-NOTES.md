@@ -61,9 +61,14 @@ cd /workspace/squatalarm
 /workspace/tc/sdk/build-tools/35.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 /workspace/tc/sdk/build-tools/35.0.0/aapt2 dump badging app/build/outputs/apk/release/app-release.apk
 ```
-Keystore: `keys/squat-release.jks`, alias `squat`, password `squatalarm-2026` (already generated;
-`keystore.properties` and `local.properties` are written). Keep this keystore — every future update
-must be signed with it.
+Keystore: `keys/squat-release.jks`, alias `squat`. The keystore file and its password are NOT in this
+repo on purpose (the repo is public). They are held by the agent workspace that built 5.0; every
+future update must be signed with that same key or Android refuses to install the update over this
+version.
+
+## Done
+- Built and signed: `release/SquatAlarm-5.0.apk` (5.2 MB, com.divinestudio.squatalarm 5.0, targetSdk 35).
+- Published as a GitHub release asset: https://github.com/tejavision/SquatAlarm/releases/download/v5.0/SquatAlarm-5.0.apk
 
 ## Still to do
 1. Run the Gradle build; fix whatever compile errors it reports (AdMob/Credential Manager APIs are
