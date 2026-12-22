@@ -1,0 +1,24 @@
+name: Publish APK release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create release with the APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v5.0
+          name: Squat Alarm 5.0
+          body: |
+            Alarm that only stops when you do the squats.
+
+            Fixed in 5.0: exact alarms (setAlarmClock + SCHEDULE_EXACT_ALARM), alarms re-armed after reboot and package update, a full-screen-intent notification so the camera screen opens over the lock screen, battery-optimisation exemption, camera permission granted to the WebView, back button dead while ringing, squat count locked 5 to 50 while ringing.
+          files: release/SquatAlarm-5.0.apk
+          draft: false
+          prerelease: false
