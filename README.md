@@ -1,8 +1,10 @@
 # SquatAlarm
 
-An Android alarm that only stops when you do the squats.
+**An Android alarm that will not stop until you do the squats.** Set a time and a rep count (5 to 50). When it rings, the phone wakes, opens the front camera and counts your reps; it keeps ringing until the count is done. Push-ups or claps work instead. Built for people who sleep through a normal alarm.
 
-Set a time and a rep count (5 to 50). When the alarm goes off, the phone wakes, opens the camera and counts your reps. It keeps ringing until the count is done. Push-ups or claps can be used instead of squats.
+**[Download SquatAlarm 5.2 APK](https://github.com/tejavision/SquatAlarm/releases/latest/download/SquatAlarm-5.2.apk)** - one click, install on Android 8 or newer.
+
+Screenshots are coming with the next release.
 
 ## Download
 
@@ -25,6 +27,10 @@ gradle assembleRelease
 ```
 
 `BUILD-NOTES.md` is the engineering log: what was broken in the 4.x builds (inexact alarms held by Doze, a camera screen that could never open on Android 10+), what 5.x changed, and how it was built.
+
+## Feedback
+
+Found a bug, or a rep count that does not count? [Open an issue](https://github.com/tejavision/SquatAlarm/issues/new) with your phone model and Android version, and say which exercise you used.
 
 ## Status
 
