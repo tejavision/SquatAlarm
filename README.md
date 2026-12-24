@@ -4,7 +4,7 @@
 
 **[Download SquatAlarm 5.2 APK](https://github.com/tejavision/SquatAlarm/releases/latest/download/SquatAlarm-5.2.apk)** - one click, install on Android 8 or newer.
 
-Screenshots are coming with the next release.
+There are no screenshots here yet. The ring screen is a full-screen camera view with the live rep count and a progress bar, and it stays on top of the lock screen until the reps are done.
 
 ## Download
 
