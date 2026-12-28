@@ -82,3 +82,20 @@ version.
    tejavision); repo creation needs the browser or the GitHub API.
 4. Replace the AdMob test app id/unit with his real ones only once the app is on Play; test units
    are the correct choice for a sideloaded build he will actually tap.
+
+## 6.4 — skeleton overlay
+The ring screen now draws a canvas over the camera: bones between shoulders, elbows, wrists, hips,
+knees and ankles, a dot on each joint, and the joint that decides the current rep ringed with its
+live value and the threshold it is judged against (knee for squats and wall sit, elbow for
+push-ups, ankles for jumping jacks and skipping).
+
+- It draws the keypoints the counter already received. There is no second inference pass, so it
+  cannot change a count and is not claimed to make counting more accurate.
+- Only those six joint pairs are ever drawn. No face points, no frames stored, nothing uploaded.
+- The 2D canvas is sized to the screen at device pixel ratio, capped at 2. If the rolling average
+  draw time goes over 2 ms it drops to every second set of keypoints and comes back up if the
+  phone turns out to be fast enough; both moves are logged to Diagnostics.
+- `Bones on/off` in the ring controls hides it, and the choice is kept in localStorage.
+- Keypoints are normalised to 0..1 right after inference. Before this, the skipping and wall-sit
+  rules compared against 0.02 in raw pixel coordinates, which made the wall sit read "sitting"
+  almost always and skipping count on any wobble. Both thresholds now mean what they say.
