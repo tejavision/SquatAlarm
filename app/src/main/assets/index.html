@@ -82,7 +82,7 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 
 <!-- EDIT -->
 <div id="edit" class="screen">
-  <h1 id="etitle">New alarm</h1><div class="sub">Squats are set here and locked while the alarm rings.</div>
+  <h1 id="etitle">New alarm</h1><div class="sub">Every exercise is camera-counted. Squats are locked while the alarm rings.</div>
   <div class="card"><div class="lbl">Time</div><input type="time" id="time" value="06:30"></div>
   <div class="card"><div class="lbl">Repeat</div><div class="chips" id="days"></div>
     <div class="note" id="dnote" style="margin-top:10px"></div></div>
@@ -92,6 +92,12 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
     <div class="stepper"><button class="sbtn" id="puminus">−</button><b id="pu">0</b><button class="sbtn" id="puplus">+</button></div></div>
   <div class="card"><div class="lbl">Claps after (0 = skip)</div>
     <div class="stepper"><button class="sbtn" id="clminus">−</button><b id="cl">0</b><button class="sbtn" id="clplus">+</button></div></div>
+  <div class="card"><div class="lbl">Jumping jacks after (0 = skip)</div>
+    <div class="stepper"><button class="sbtn" id="jjminus">−</button><b id="jj">0</b><button class="sbtn" id="jjplus">+</button></div></div>
+  <div class="card"><div class="lbl">Skipping after (0 = skip)</div>
+    <div class="stepper"><button class="sbtn" id="skminus">−</button><b id="sk">0</b><button class="sbtn" id="skplus">+</button></div></div>
+  <div class="card"><div class="lbl">Wall sit, seconds (0 = skip)</div>
+    <div class="stepper"><button class="sbtn" id="wsminus">−</button><b id="ws">0</b><button class="sbtn" id="wsplus">+</button></div></div>
   <div class="card"><div class="lbl">Label</div><input type="text" id="label" placeholder="Gym, College, Morning"></div>
   <div class="note" id="msg" style="color:var(--bad)"></div>
   <button class="btn" id="save">Save alarm</button>
@@ -134,10 +140,16 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 
 <script>
 var $=function(i){return document.getElementById(i)};
-var st={},ed=null,view='list',inRing=false,stream=null,loopT=null,seq=null,step=0,reps=0,warmLeft=0,warmT=null,done=false,lastC=0;
+/* 5.4: the native side exposes its bridge as "Native"; this page was calling it "N" and never
+   defined it, so every bridge call threw ReferenceError and no alarm was ever saved or
+   scheduled. That is why nothing ever rang. */
+var N=(typeof window.Native!=='undefined'&&window.Native)?window.Native:{};
+var st={},ed=null,view='list',inRing=false,stream=null,loopT=null,seq=null,step=0,reps=0,warmLeft=0,warmT=null,done=false,lastC=0,wsMotion=0;
 var DN=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 function pad(n){return (n<10?'0':'')+n}
 function clampS(v){v=Math.round(v);return v<5?5:v>50?50:v}
+function clampX2(v){v=Math.round(v);return v<0?0:v>50?50:v}
+function clampW(v){v=Math.round(v);return v<0?0:v>120?120:v}
 function clampX(v){v=Math.round(v);return v<0?0:v>50?50:v}
 function fmt(ms){var d=new Date(ms);return DN[(d.getDay()+6)%7]+' '+pad(d.getHours())+':'+pad(d.getMinutes())}
 function daysText(m){if(!m)return 'Once';if(m===127)return 'Every day';if(m===31)return 'Weekdays';var s=[];for(var i=0;i<7;i++)if(m&(1<<i))s.push(DN[i]);return s.join(' ')}
@@ -163,7 +175,8 @@ function renderList(){
     var d=document.createElement('div');d.className='acard'+(a.enabled?'':' off');
     d.innerHTML='<div class="grow"><div class="t">'+pad(a.hour)+':'+pad(a.minute)+'</div><div class="m">'+
       (a.label?a.label.replace(/</g,'&lt;')+' · ':'')+daysText(a.days)+' · '+a.target+' squats'+
-      (a.pu?' · '+a.pu+' push-ups':'')+(a.cl?' · '+a.cl+' claps':'')+'<br>'+
+      (a.pu?' · '+a.pu+' push-ups':'')+(a.jj?' · '+a.jj+' jacks':'')+(a.cl?' · '+a.cl+' claps':'')+
+      (a.sk?' · '+a.sk+' skips':'')+(a.ws?' · '+a.ws+'s wall sit':'')+'<br>'+
       (a.enabled&&a.next?'Next: '+fmt(a.next):'Off')+'</div></div><input type="checkbox" style="width:22px;height:22px" '+(a.enabled?'checked':'')+'>';
     d.querySelector('.grow').onclick=function(){openEdit(a)};
     d.querySelector('input').onchange=function(e){N.setEnabled(a.id,e.target.checked);setTimeout(refresh,120)};
@@ -178,10 +191,12 @@ function renderList(){
   else{b.textContent='Armed. Next ring '+fmt(st.ourNext)+', confirmed by Android.';b.style.color='var(--ok)';b.style.borderColor='var(--ok)'}
 }
 function openEdit(a){
-  ed=a?JSON.parse(JSON.stringify(a)):{id:0,hour:6,minute:30,days:0,target:10,pu:0,cl:0,label:'',enabled:true};
+  ed=a?JSON.parse(JSON.stringify(a)):{id:0,hour:6,minute:30,days:0,target:10,pu:0,cl:0,jj:0,sk:0,ws:0,label:'',enabled:true};
+  ed.jj=ed.jj||0;ed.sk=ed.sk||0;ed.ws=ed.ws||0;
   $('etitle').textContent=a?'Edit alarm':'New alarm';
   $('time').value=pad(ed.hour)+':'+pad(ed.minute);
   $('tgt').textContent=clampS(ed.target);$('pu').textContent=clampX(ed.pu||0);$('cl').textContent=clampX(ed.cl||0);
+  $('jj').textContent=clampX2(ed.jj||0);$('sk').textContent=clampX2(ed.sk||0);$('ws').textContent=clampW(ed.ws||0);
   $('label').value=ed.label||'';$('del').style.display=a?'block':'none';$('msg').textContent='';
   drawDays();show('edit');
 }
@@ -195,11 +210,19 @@ $('puminus').onclick=function(){ed.pu=clampX(parseInt($('pu').textContent)-1);$(
 $('puplus').onclick=function(){ed.pu=clampX(parseInt($('pu').textContent)+1);$('pu').textContent=ed.pu};
 $('clminus').onclick=function(){ed.cl=clampX(parseInt($('cl').textContent)-1);$('cl').textContent=ed.cl};
 $('clplus').onclick=function(){ed.cl=clampX(parseInt($('cl').textContent)+1);$('cl').textContent=ed.cl};
+$('jjminus').onclick=function(){ed.jj=clampX2(parseInt($('jj').textContent)-1);$('jj').textContent=ed.jj};
+$('jjplus').onclick=function(){ed.jj=clampX2(parseInt($('jj').textContent)+1);$('jj').textContent=ed.jj};
+$('skminus').onclick=function(){ed.sk=clampX2(parseInt($('sk').textContent)-1);$('sk').textContent=ed.sk};
+$('skplus').onclick=function(){ed.sk=clampX2(parseInt($('sk').textContent)+1);$('sk').textContent=ed.sk};
+$('wsminus').onclick=function(){ed.ws=clampW(parseInt($('ws').textContent)-5);$('ws').textContent=ed.ws};
+$('wsplus').onclick=function(){ed.ws=clampW(parseInt($('ws').textContent)+5);$('ws').textContent=ed.ws};
 $('save').onclick=function(){
   var t=$('time').value.split(':');if(t.length<2){$('msg').textContent='Pick a time';return}
   var a={id:ed.id,hour:parseInt(t[0],10),minute:parseInt(t[1],10),days:ed.days,
     target:clampS(parseInt($('tgt').textContent)),pu:clampX(parseInt($('pu').textContent)),
-    cl:clampX(parseInt($('cl').textContent)),label:$('label').value,enabled:true};
+    cl:clampX(parseInt($('cl').textContent)),jj:clampX2(parseInt($('jj').textContent)),
+    sk:clampX2(parseInt($('sk').textContent)),ws:clampW(parseInt($('ws').textContent)),
+    label:$('label').value,enabled:true};
   var id=N.saveAlarm(JSON.stringify(a));
   if(id<0){$('msg').textContent='Not saved (an alarm is ringing)';return}
   show('list');refresh();
@@ -225,7 +248,10 @@ function startRing(){
   seq=[{k:'wu',name:'Warm-up 1 · arm swings',secs:20},{k:'wu',name:'Warm-up 2 · high knees',secs:20},
        {k:'sq',name:'Squats',goal:t}];
   if(st.pu)seq.push({k:'pu',name:'Push-ups',goal:st.pu});
+  if(st.jj)seq.push({k:'jj',name:'Jumping jacks',goal:st.jj});
   if(st.cl)seq.push({k:'cl',name:'Claps',goal:st.cl});
+  if(st.sk)seq.push({k:'sk',name:'Skipping',goal:st.sk});
+  if(st.ws)seq.push({k:'ws',name:'Wall sit · hold it',secs:st.ws});
   step=0;reps=0;$('of').textContent='of '+t;$('cnt').textContent='0';
   $('rtitle').textContent='ALARM'+(st.ringLabel?' · '+st.ringLabel:'');
   show('ring');runStep();
@@ -243,7 +269,7 @@ function runStep(){
   d.onerror=function(){d.style.display='none'};
   d.play&&d.play().catch(function(){});
   clearInterval(warmT);
-  if(s.secs){
+  if(s.secs&&s.k!=='ws'){
     warmLeft=s.secs;$('hint').textContent='Move with the demo. Timer runs.';
     warmT=setInterval(function(){
       warmLeft--;$('cnt').textContent=warmLeft;
@@ -252,7 +278,22 @@ function runStep(){
     },1000);
     return;
   }
-  $('hint').textContent=s.k==='sq'?'Squat down, then stand up. Each full cycle counts.':'Follow the demo. Each clear rep counts.';
+  if(s.k==='ws'){
+    warmLeft=s.secs;wsMotion=0;
+    $('hint').textContent=HINTS.ws;
+    det=makeDetector('ws');
+    if(stream){clearInterval(loopT);loopT=setInterval(tick,90)}else startCam();
+    warmT=setInterval(function(){
+      if(wsMotion>Date.now()-1500)warmLeft--;
+      else $('hint').textContent='Hold it - back on the wall, knees at 90 degrees.';
+      var left=Math.max(warmLeft,0);
+      $('cnt').textContent=left;
+      $('fill').style.width=(100*(s.secs-left)/s.secs)+'%';
+      if(left<=0){clearInterval(warmT);clearInterval(loopT);loopT=null;step++;setTimeout(runStep,700)}
+    },1000);
+    return;
+  }
+  $('hint').textContent=HINTS[s.k]||'Follow the demo. Each clear rep counts.';
   det=makeDetector(s.k);
   if(stream){clearInterval(loopT);loopT=setInterval(tick,70)}
   else startCam();
@@ -286,6 +327,8 @@ function tick(){
   var d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
   for(var i=0,j=0;j<g.length;i+=4,j++)g[j]=(d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114)/255;
   var r=det.step(g,W,H);
+  if(r.motion)wsMotion=Date.now();
+  if(seq[step].k==='ws')return;
   if(r.count!==lastC){lastC=r.count;flash();
     if(seq[step].secs){$('cnt').textContent=r.count}
     else{$('cnt').textContent=r.count;$('fill').style.width=(100*r.count/seq[step].goal)+'%';
@@ -307,29 +350,50 @@ window.onNativeRing=function(){if(!inRing)startRing()};
    learns the standing height, and counts one rep each time the body drops and comes
    back up. Claps count short high-energy bursts instead. Honest limits: it needs the
    whole body in frame, decent light, and a phone that is not being waved around. */
+var HINTS={sq:'Squat down, then stand up. Each full cycle counts.',
+  pu:'Chest down, then push up. Each rep counts.',
+  cl:'Clap hard in front of you. Each clap counts.',
+  jj:'Jump the feet out, hands overhead. Each jump counts.',
+  sk:'Skip in place. Each hop counts.',
+  ws:'Back on the wall, knees at 90 degrees. Hold it.'};
+
+/* Counts a rep from the camera.
+   sq / pu / sk: tracks the vertical centre of the moving body, learns the standing height and
+                 counts one rep each time it drops and comes back up. Amplitude and the minimum
+                 gap between reps are tuned per exercise.
+   cl / jj:      counts short bursts of high energy, which is what a clap and a jumping jack look
+                 like from the front camera.
+   ws:           no reps; it reports whether anything is moving, so the hold timer can pause when
+                 he steps away from the wall.
+   Honest limits: the whole body has to be in frame, the light has to be decent, and the phone
+   must not be moving. It counts movement, not technique. */
 function makeDetector(kind){
-  var bg=null,up=null,down=false,count=0,lastT=0,burst=false,burstT=0,prevE=0;
-  var AMP=(kind==='pu')?0.07:0.10;
+  var bg=null,up=null,down=false,count=0,prevE=0,lastRep=0;
+  var OSC={sq:{amp:0.10,refr:600},pu:{amp:0.07,refr:500},sk:{amp:0.030,refr:240}};
+  var BURST={cl:{e:0.055,refr:320},jj:{e:0.040,refr:420}};
   return {step:function(g,W,H){
-    if(!bg){bg=new Float32Array(g.length);bg.set(g);return{count:0}}
+    if(!bg){bg=new Float32Array(g.length);bg.set(g);return{count:count,motion:false}}
     var e=0,sy=0,sw=0;
     for(var y=0;y<H;y++)for(var x=0;x<W;x++){
       var i=y*W+x,d=Math.abs(g[i]-bg[i]);bg[i]=bg[i]*0.92+g[i]*0.08;
       e+=d;if(d>0.08){sy+=y*d;sw+=d}
     }
     e/=g.length;
-    if(kind==='cl'){
-      var now=Date.now();
-      if(e>0.055&&prevE<=0.055&&now-burstT>320){count++;burstT=now}
-      prevE=e;return{count:count};
+    var now=Date.now();
+    if(kind==='ws')return{count:count,motion:e>0.004};
+    if(BURST[kind]){
+      var b=BURST[kind];
+      if(e>b.e&&prevE<=b.e&&now-lastRep>b.refr){count++;lastRep=now}
+      prevE=e;return{count:count,motion:e>0.006};
     }
-    if(sw<W*H*0.002||e<0.006)return{count:count};
+    var p=OSC[kind]||OSC.sq;
+    if(sw<W*H*0.002||e<0.006)return{count:count,motion:e>0.006};
     var cy=sy/sw/H;
     if(up===null)up=cy;
-    if(!down&&cy>up+AMP){down=true}
-    else if(down&&cy<up+AMP*0.35){down=false;count++}
+    if(!down&&cy>up+p.amp){down=true}
+    else if(down&&cy<up+p.amp*0.35){if(now-lastRep>p.refr){count++;lastRep=now}down=false}
     else if(!down){up=up*0.97+cy*0.03}
-    return{count:count};
+    return{count:count,motion:true};
   }};
 }
 document.addEventListener('contextmenu',function(e){e.preventDefault()});
