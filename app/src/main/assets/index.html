@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Squat Alarm</title>
+<title>Perfect Alarm</title>
 <style>
 :root{--bg:#06060c;--card:#0f0f1c;--card2:#14142a;--line:#22223a;--blue:#2d7bff;--violet:#8b5cf6;--txt:#eef0ff;--dim:#8a8fb0;--bad:#ff4d6d;--ok:#35e0a1;--g:linear-gradient(135deg,#2d7bff,#8b5cf6)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
@@ -56,12 +56,12 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 @keyframes sp{to{transform:rotate(360deg)}}
 </style></head><body>
 
-<div id="boot"><div class="spin"></div><div style="margin-top:22px;font-size:22px;font-weight:800" class="grad">SQUAT ALARM</div>
-<div style="margin-top:8px;color:var(--dim);font-size:13px">Wake up. Do the squats. Get on with the day.</div></div>
+<div id="boot"><div class="spin"></div><div style="margin-top:22px;font-size:22px;font-weight:800" class="grad">PERFECT ALARM</div>
+<div style="margin-top:8px;color:var(--dim);font-size:13px">Wake up. Do the exercises. Get on with the day.</div></div>
 
 <!-- HOME -->
 <div id="list" class="screen">
-  <div class="row"><div class="grow"><h1>Squat <span class="grad">Alarm</span></h1>
+  <div class="row"><div class="grow"><h1>Perfect <span class="grad">Alarm</span></h1>
   <div class="sub" id="who">Guest</div></div>
   <button class="btn ghost" style="width:auto;padding:10px 14px;margin:0" id="profbtn">Profile</button></div>
   <div class="banner" id="banner">Checking Android…</div>
@@ -138,6 +138,8 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
   <button class="btn ghost" id="dback">Back</button>
 </div>
 
+<script src="tf.min.js"></script>
+<script src="posedet.js"></script>
 <script>
 var $=function(i){return document.getElementById(i)};
 /* 5.4: the native side exposes its bridge as "Native"; this page was calling it "N" and never
@@ -281,7 +283,7 @@ function runStep(){
   if(s.k==='ws'){
     warmLeft=s.secs;wsMotion=0;
     $('hint').textContent=HINTS.ws;
-    det=makeDetector('ws');
+    det=makeDetector('ws');poseCount=0;poseState={};loadPose();
     if(stream){clearInterval(loopT);loopT=setInterval(tick,90)}else startCam();
     warmT=setInterval(function(){
       if(wsMotion>Date.now()-1500)warmLeft--;
@@ -294,7 +296,7 @@ function runStep(){
     return;
   }
   $('hint').textContent=HINTS[s.k]||'Follow the demo. Each clear rep counts.';
-  det=makeDetector(s.k);
+  det=makeDetector(s.k);poseCount=0;poseState={};loadPose();
   if(stream){clearInterval(loopT);loopT=setInterval(tick,70)}
   else startCam();
 }
@@ -306,10 +308,11 @@ function startCam(){
     if(!inRing){s.getTracks().forEach(function(t){t.stop()});return}
     stream=s;var v=$('vid');v.srcObject=s;v.play&&v.play();
     $('camerr').style.display='none';
-    det=makeDetector(seq[step].k);clearInterval(loopT);loopT=setInterval(tick,70);
+    det=makeDetector(seq[step].k);poseCount=0;poseState={};loadPose();
+    clearInterval(loopT);loopT=setInterval(tick,70);
   }).catch(function(e){
     var n=e&&e.name;
-    if(n==='NotAllowedError'||n==='SecurityError')camFail('Camera is blocked. Android Settings → Apps → Squat Alarm → Permissions → Camera → Allow.');
+    if(n==='NotAllowedError'||n==='SecurityError')camFail('Camera is blocked. Android Settings → Apps → Perfect Alarm → Permissions → Camera → Allow.');
     else camFail('Camera did not start ('+(n||'unknown')+'). Close any other camera app and tap retry.');
   });
 }
@@ -319,21 +322,120 @@ function camFail(m){
   $('retry').onclick=function(){e.style.display='none';N.requestPermissions();setTimeout(function(){stream=null;startCam()},800)};
 }
 var cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true}),det=null;
+var POSE=null,poseTried=false,poseBusy=false,poseCount=0,poseState={};
+
+/* ---------------- pose model ----------------
+   MoveNet SinglePose Lightning, bundled in the APK, runs on the WebView's WebGL. No Play
+   Services, no network, no download at ring time. If it cannot start, the movement counter
+   below takes over so an alarm can still be dismissed. */
+function loadPose(){
+  if(POSE||poseTried)return Promise.resolve(POSE);
+  poseTried=true;
+  if(typeof poseDetection==='undefined'||typeof tf==='undefined')return Promise.resolve(null);
+  return tf.setBackend('webgl').then(function(){return tf.ready()}).then(function(){
+    return poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
+      {modelType:'SinglePose.Lightning',modelUrl:'movenet/model.json'});
+  }).then(function(d){POSE=d;upgradeIfFast();return POSE}).catch(function(){POSE=null;return null});
+}
+/* Two bundled models, same family. Lightning starts instantly and runs anywhere; if the phone
+   turns out to have headroom, the app upgrades itself to Thunder, which is markedly better at
+   depth and at odd angles. Nothing is downloaded: both are inside the APK. */
+var poseMs=0,poseSamples=[];
+function upgradeIfFast(){
+  var iv=setInterval(function(){
+    if(!POSE||!inRing){clearInterval(iv);return}
+    if(poseMs>0)poseSamples.push(poseMs);
+    if(poseSamples.length<12)return;
+    clearInterval(iv);
+    var avg=poseSamples.reduce(function(a,b){return a+b},0)/poseSamples.length;
+    if(avg>45)return;
+    poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
+      {modelType:'SinglePose.Thunder',modelUrl:'movenet-thunder/model.json'})
+      .then(function(d){POSE=d}).catch(function(){});
+  },400);
+}
+function K(kps,n){for(var i=0;i<kps.length;i++)if(kps[i].name===n)return kps[i];return null}
+function angle(a,b,c){
+  if(!a||!b||!c||a.score<0.25||b.score<0.25||c.score<0.25)return null;
+  var v1x=a.x-b.x,v1y=a.y-b.y,v2x=c.x-b.x,v2y=c.y-b.y;
+  var d=(v1x*v2x+v1y*v2y)/(Math.sqrt(v1x*v1x+v1y*v1y)*Math.sqrt(v2x*v2x+v2y*v2y)||1);
+  return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI;
+}
+/* One rep, judged from body position rather than from how much the picture moved. */
+function poseStep(kind,kps){
+  var s=poseState,now=Date.now();
+  var ls=K(kps,'left_shoulder'),rs=K(kps,'right_shoulder'),le=K(kps,'left_elbow'),re=K(kps,'right_elbow'),
+      lw=K(kps,'left_wrist'),rw=K(kps,'right_wrist'),lh=K(kps,'left_hip'),rh=K(kps,'right_hip'),
+      lk=K(kps,'left_knee'),rk=K(kps,'right_knee'),la=K(kps,'left_ankle'),ra=K(kps,'right_ankle');
+  var seen=((ls&&ls.score>0.3)||(lh&&lh.score>0.3))||false;
+  if(kind==='sq'||kind==='pu'){
+    var a = kind==='sq' ? (angle(lh,lk,la)||angle(rh,rk,ra)) : (angle(ls,le,lw)||angle(rs,re,rw));
+    if(a==null)return{count:poseCount,motion:seen};
+    var low=(kind==='sq')?110:95, high=(kind==='sq')?160:150;
+    if(s.phase!=='down'&&a<low){s.phase='down'}
+    else if(s.phase==='down'&&a>high){s.phase='up';if(now-(s.t||0)>350){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen};
+  }
+  if(kind==='jj'){
+    if(!la||!ra||!ls||!rs)return{count:poseCount,motion:seen};
+    var sw=Math.abs(ls.x-rs.x)||0.001,feet=Math.abs(la.x-ra.x),ratio=feet/sw;
+    if(s.phase!=='open'&&ratio>1.6){s.phase='open'}
+    else if(s.phase==='open'&&ratio<1.0){s.phase='closed';if(now-(s.t||0)>300){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen};
+  }
+  if(kind==='sk'){
+    if(!la||!ra)return{count:poseCount,motion:seen};
+    var y=(la.y+ra.y)/2;
+    if(s.base==null)s.base=y;
+    s.base=s.base*0.98+y*0.02;
+    if(s.phase!=='up'&&y<s.base-0.02){s.phase='up'}
+    else if(s.phase==='up'&&y>s.base-0.005){s.phase='down';if(now-(s.t||0)>220){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen};
+  }
+  if(kind==='ws'){
+    var sitting=!!(lh&&lk&&lh.score>0.3&&lk.score>0.3&&lh.y>lk.y-0.02);
+    return{count:poseCount,motion:sitting};
+  }
+  return{count:poseCount,motion:seen};
+}
+
+function applyCount(r){
+  if(r.motion)wsMotion=Date.now();
+  if(seq[step].k==='ws')return;
+  if(r.count!==lastC){lastC=r.count;flash();
+    $('cnt').textContent=r.count;
+    if(!seq[step].secs){
+      $('fill').style.width=(100*r.count/seq[step].goal)+'%';
+      if(r.count>=seq[step].goal){clearInterval(loopT);loopT=null;step++;setTimeout(runStep,700)}
+    }
+  }
+}
 function tick(){
   var v=$('vid');if(!v.videoWidth||done||!seq||!seq[step])return;
+  var kind=seq[step].k;
+  if(POSE&&kind!=='cl'){
+    if(poseBusy)return;
+    poseBusy=true;
+    var t0=Date.now();
+    POSE.estimatePoses(v,{maxPoses:1,flipHorizontal:true}).then(function(p){
+      poseMs=Date.now()-t0;
+      var kps=p&&p[0]&&p[0].keypoints;
+      applyCount(kps?poseStep(kind,kps):{count:poseCount,motion:false});
+      poseBusy=false;
+    }).catch(function(){poseBusy=false;moveTick(v)});
+    return;
+  }
+  moveTick(v);
+}
+/* The movement counter, kept as the fallback when the pose model is unavailable. */
+function moveTick(v){
+  if(!det)return;
   var W=48,H=Math.round(48*v.videoHeight/v.videoWidth);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
   cx.drawImage(v,0,0,W,H);
   var d=cx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
   for(var i=0,j=0;j<g.length;i+=4,j++)g[j]=(d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114)/255;
-  var r=det.step(g,W,H);
-  if(r.motion)wsMotion=Date.now();
-  if(seq[step].k==='ws')return;
-  if(r.count!==lastC){lastC=r.count;flash();
-    if(seq[step].secs){$('cnt').textContent=r.count}
-    else{$('cnt').textContent=r.count;$('fill').style.width=(100*r.count/seq[step].goal)+'%';
-      if(r.count>=seq[step].goal){clearInterval(loopT);loopT=null;step++;setTimeout(runStep,700)}}
-  }
+  applyCount(det.step(g,W,H));
 }
 function flash(){var f=$('flash');f.style.transition='none';f.style.opacity=.5;
   setTimeout(function(){f.style.transition='opacity .4s';f.style.opacity=0},30);
@@ -398,6 +500,9 @@ function makeDetector(kind){
 }
 document.addEventListener('contextmenu',function(e){e.preventDefault()});
 setTimeout(function(){$('boot').className='gone'},900);
+/* 5.4.1: no screen carried the "on" class at startup, so after the loading screen faded the page
+   was blank black - the app looked like it had closed. Show the list first, then fill it. */
+show('list');
 refresh();
 setInterval(function(){if(!document.hidden&&view==='list')refresh()},3000);
 </script></body></html>
