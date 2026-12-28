@@ -37,6 +37,7 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 #ring{padding:0;position:relative;background:#000}
 #vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.62}
 #shade{position:absolute;inset:0;background:linear-gradient(180deg,#000000cc,#00000022 35%,#000000cc)}
+#skel{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #rtop{position:relative;padding:max(22px,env(safe-area-inset-top)) 20px 0;text-align:center}
 #rtitle{font-size:13px;letter-spacing:.22em;color:#ffd7e0;font-weight:700}
 #cntwrap{position:relative;text-align:center;margin-top:14px}
@@ -113,6 +114,7 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
   <video id="vid" playsinline muted autoplay></video>
   <video id="demo" playsinline muted loop autoplay></video>
   <div id="shade"></div>
+  <canvas id="skel"></canvas>
   <div id="rtop"><div id="rtitle">ALARM</div><div id="exname">Warm-up</div></div>
   <div id="cntwrap"><div id="cnt">0</div><div id="of">of 10</div></div>
   <div id="bar"><div id="fill"></div></div>
@@ -120,6 +122,7 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
   <div id="camerr"></div>
   <div id="flash"></div>
   <div id="rctl">
+    <button id="skeltog">Bones on</button>
     <button id="stopdemo">Stop demo</button>
     <button id="stoptest" style="display:none">Stop test alarm</button>
     <button id="cantdo" class="danger" style="display:none">I cannot do this</button>
@@ -271,11 +274,12 @@ function startRing(){
   show('ring');runStep();
 }
 function stopRing(){inRing=false;done=true;clearInterval(loopT);loopT=null;clearInterval(warmT);warmT=null;
-  releaseCamera();}
+  clearSkel();releaseCamera();}
 function runStep(){
   if(step>=seq.length){finish();return}
   var s=seq[step];reps=0;lastC=0;
   $('exname').textContent=s.name;$('cnt').textContent='0';
+  clearSkel();
   $('of').textContent=s.secs?('· '+s.secs+'s'):('of '+s.goal);
   $('fill').style.width='0%';
   var d=$('demo');d.style.display='block';d.src='demo/'+s.k+'.mp4';
@@ -438,7 +442,9 @@ function angle(a,b,c){
   var d=(v1x*v2x+v1y*v2y)/(Math.sqrt(v1x*v1x+v1y*v1y)*Math.sqrt(v2x*v2x+v2y*v2y)||1);
   return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI;
 }
-/* One rep, judged from body position rather than from how much the picture moved. */
+/* One rep, judged from body position rather than from how much the picture moved.
+   Every return also carries what the overlay prints: the joint that decides this rep, its live
+   value, and the threshold it is being judged against. Keypoints arrive normalised to 0..1. */
 function poseStep(kind,kps){
   var s=poseState,now=Date.now();
   var ls=K(kps,'left_shoulder'),rs=K(kps,'right_shoulder'),le=K(kps,'left_elbow'),re=K(kps,'right_elbow'),
@@ -446,34 +452,133 @@ function poseStep(kind,kps){
       lk=K(kps,'left_knee'),rk=K(kps,'right_knee'),la=K(kps,'left_ankle'),ra=K(kps,'right_ankle');
   var seen=((ls&&ls.score>0.3)||(lh&&lh.score>0.3))||false;
   if(kind==='sq'||kind==='pu'){
-    var a = kind==='sq' ? (angle(lh,lk,la)||angle(rh,rk,ra)) : (angle(ls,le,lw)||angle(rs,re,rw));
-    if(a==null)return{count:poseCount,motion:seen};
+    var aL = kind==='sq' ? angle(lh,lk,la) : angle(ls,le,lw);
+    var aR = kind==='sq' ? angle(rh,rk,ra) : angle(rs,re,rw);
+    var a = aL!=null?aL:aR;
+    var hl=[(aL!=null?'left':'right')+(kind==='sq'?'_knee':'_elbow')];
+    var thr = kind==='sq' ? 'down <110° · up >160°' : 'down <95° · up >150°';
+    var val = (kind==='sq'?'knee ':'elbow ')+(a==null?'--':Math.round(a)+'°');
+    if(a==null)return{count:poseCount,motion:seen,val:val,thr:thr,hl:hl};
     var low=(kind==='sq')?110:95, high=(kind==='sq')?160:150;
     if(s.phase!=='down'&&a<low){s.phase='down'}
     else if(s.phase==='down'&&a>high){s.phase='up';if(now-(s.t||0)>350){poseCount++;s.t=now}}
-    return{count:poseCount,motion:seen};
+    return{count:poseCount,motion:seen,val:val,thr:thr,hl:hl};
   }
   if(kind==='jj'){
-    if(!la||!ra||!ls||!rs)return{count:poseCount,motion:seen};
+    if(!la||!ra||!ls||!rs)return{count:poseCount,motion:seen,val:'arms --',thr:'open >1.6 · closed <1.0',hl:['left_ankle','right_ankle']};
     var sw=Math.abs(ls.x-rs.x)||0.001,feet=Math.abs(la.x-ra.x),ratio=feet/sw;
     if(s.phase!=='open'&&ratio>1.6){s.phase='open'}
     else if(s.phase==='open'&&ratio<1.0){s.phase='closed';if(now-(s.t||0)>300){poseCount++;s.t=now}}
-    return{count:poseCount,motion:seen};
+    return{count:poseCount,motion:seen,val:'arms '+ratio.toFixed(2)+'x',thr:'open >1.6 · closed <1.0',hl:['left_ankle','right_ankle']};
   }
   if(kind==='sk'){
-    if(!la||!ra)return{count:poseCount,motion:seen};
+    if(!la||!ra)return{count:poseCount,motion:seen,val:'ankle --',thr:'a hop lifts the ankle >2% of the frame',hl:['left_ankle','right_ankle']};
     var y=(la.y+ra.y)/2;
     if(s.base==null)s.base=y;
     s.base=s.base*0.98+y*0.02;
-    if(s.phase!=='up'&&y<s.base-0.02){s.phase='up'}
-    else if(s.phase==='up'&&y>s.base-0.005){s.phase='down';if(now-(s.t||0)>220){poseCount++;s.t=now}}
-    return{count:poseCount,motion:seen};
+    var rise=s.base-y;
+    if(s.phase!=='up'&&rise>0.02){s.phase='up'}
+    else if(s.phase==='up'&&rise<0.005){s.phase='down';if(now-(s.t||0)>220){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen,val:'ankle lift '+(rise*100).toFixed(1)+'%',thr:'a hop lifts the ankle >2% of the frame',hl:['left_ankle','right_ankle']};
   }
   if(kind==='ws'){
+    var kaL=angle(lh,lk,la),kaR=angle(rh,rk,ra),ka=kaL!=null?kaL:kaR;
+    var sideK=kaL!=null?'left':'right';
     var sitting=!!(lh&&lk&&lh.score>0.3&&lk.score>0.3&&lh.y>lk.y-0.02);
-    return{count:poseCount,motion:sitting};
+    return{count:poseCount,motion:sitting,val:'knee '+(ka==null?'--':Math.round(ka)+'°'),thr:'hold while the hip stays below the knee',hl:[sideK+'_knee']};
   }
   return{count:poseCount,motion:seen};
+}
+
+/* ---------------- skeleton overlay ----------------
+   6.4: the bones are a drawing of the keypoints the counter already received from the pose model.
+   It is a view of the same data, not a second detector, so it cannot make counting more accurate.
+   Only shoulders, elbows, wrists, hips, knees and ankles are ever drawn: no face points, no
+   frames kept, nothing recorded, nothing uploaded. */
+var SKEL_BONES=[['left_shoulder','right_shoulder'],
+  ['left_shoulder','left_elbow'],['left_elbow','left_wrist'],
+  ['right_shoulder','right_elbow'],['right_elbow','right_wrist'],
+  ['left_shoulder','left_hip'],['right_shoulder','right_hip'],
+  ['left_hip','right_hip'],
+  ['left_hip','left_knee'],['left_knee','left_ankle'],
+  ['right_hip','right_knee'],['right_knee','right_ankle']];
+var SKEL_JOINTS=['left_shoulder','right_shoulder','left_elbow','right_elbow','left_wrist','right_wrist',
+  'left_hip','right_hip','left_knee','right_knee','left_ankle','right_ankle'];
+var skelOn=true,skelSlow=false,skelN=0,skelHas=false,skelLogged=0,skelDraws=0,skelMsAvg=0;
+try{skelOn=localStorage.getItem('tfBones')!=='0'}catch(e){}
+function skelCanvas(){
+  var c=$('skel'),v=$('vid'),W=v.clientWidth||window.innerWidth||360,H=v.clientHeight||window.innerHeight||640;
+  var dpr=Math.min(2,window.devicePixelRatio||1);
+  if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr)}
+  return {c:c,x:c.getContext('2d'),W:W,H:H,dpr:dpr};
+}
+function clearSkel(){
+  if(!skelHas)return;
+  var k=skelCanvas();k.x.setTransform(1,0,0,1,0,0);k.x.clearRect(0,0,k.c.width,k.c.height);skelHas=false;
+}
+/* The video is object-fit:cover, so a normalised keypoint has to be mapped the same way the
+   browser maps the frame, or the bones sit off the body at the edges. */
+function skelMap(nx,ny,v,W,H){
+  var vw=v.videoWidth||W,vh=v.videoHeight||H;
+  var sc=Math.max(W/vw,H/vh),dw=vw*sc,dh=vh*sc;
+  return [(W-dw)/2+nx*dw,(H-dh)/2+ny*dh];
+}
+function skelRound(x,px,py,w,h,r){
+  x.beginPath();x.moveTo(px+r,py);x.arcTo(px+w,py,px+w,py+h,r);x.arcTo(px+w,py+h,px,py+h,r);
+  x.arcTo(px,py+h,px,py,r);x.arcTo(px,py,px+w,py,r);x.closePath();
+}
+function skelLabel(x,info,anchor,W,H){
+  var t1=info.val||'',t2=info.thr||'';
+  x.font='600 12px system-ui,-apple-system,sans-serif';var w1=x.measureText(t1).width;
+  x.font='500 11px system-ui,-apple-system,sans-serif';var w2=t2?x.measureText(t2).width:0;
+  var pw=Math.min(W-16,Math.max(w1,w2)+18),ph=t2?42:26;
+  var px=Math.min(Math.max(8,anchor[0]+16),W-pw-8),py=Math.min(Math.max(8,anchor[1]-ph-12),H-ph-8);
+  x.fillStyle='#0b0b16ee';x.strokeStyle='#ffd16688';x.lineWidth=1;skelRound(x,px,py,pw,ph,9);x.fill();x.stroke();
+  x.textBaseline='top';
+  x.fillStyle='#ffe6a6';x.font='600 12px system-ui,-apple-system,sans-serif';x.fillText(t1,px+9,py+6);
+  if(t2){x.fillStyle='#9fb3c8';x.font='500 11px system-ui,-apple-system,sans-serif';x.fillText(t2,px+9,py+24)}
+}
+function drawSkel(kps,info){
+  var t0=(window.performance||Date).now();
+  var g=skelCanvas(),x=g.x,W=g.W,H=g.H,dpr=g.dpr,v=$('vid'),i,n;
+  x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,g.c.width,g.c.height);x.scale(dpr,dpr);
+  var P={};
+  for(i=0;i<SKEL_JOINTS.length;i++){
+    var k=K(kps,SKEL_JOINTS[i]);
+    if(k&&k.score>=0.3)P[k.name]=skelMap(k.x,k.y,v,W,H);
+  }
+  x.lineCap='round';x.lineJoin='round';
+  for(var pass=0;pass<2;pass++){
+    x.strokeStyle=pass?'#9be7ff':'#00000099';x.lineWidth=pass?3:6;
+    for(i=0;i<SKEL_BONES.length;i++){
+      var a=P[SKEL_BONES[i][0]],b=P[SKEL_BONES[i][1]];
+      if(!a||!b)continue;
+      x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke();
+    }
+  }
+  for(n in P){x.beginPath();x.arc(P[n][0],P[n][1],3.5,0,7);x.fillStyle='#eaf6ff';x.fill()}
+  var hl=(info&&info.hl)||[],anchor=null;
+  for(i=0;i<hl.length;i++){
+    var q=P[hl[i]];if(!q)continue;anchor=q;
+    x.beginPath();x.arc(q[0],q[1],9,0,7);x.strokeStyle='#ffd166';x.lineWidth=3;x.stroke();
+    x.beginPath();x.arc(q[0],q[1],4.5,0,7);x.fillStyle='#ffd166';x.fill();
+  }
+  /* The value and the threshold stay on screen even when the deciding joint is out of frame or
+     not seen clearly: a blank overlay would look like the counter has nothing to say. */
+  if(info&&info.val&&!anchor)anchor=[W*0.5,H*0.42];
+  if(info&&info.val)skelLabel(x,info,anchor,W,H);
+  skelHas=true;
+  /* Cost check. The first draw also pays for creating the 2D context, so it is not counted.
+     If the average goes over 2 ms the overlay drops to every second set of keypoints, and it
+     comes back up again if the phone turns out to be fast enough after all. */
+  var ms=(window.performance||Date).now()-t0;
+  if(skelDraws>0){skelMsAvg=skelMsAvg?skelMsAvg*0.7+ms*0.3:ms}
+  skelDraws++;
+  var wasSlow=skelSlow;
+  if(skelMsAvg>2)skelSlow=true;
+  else if(skelMsAvg>0&&skelMsAvg<1.1)skelSlow=false;
+  if(!skelLogged){skelLogged=1;jslog('skeleton overlay drawing, '+ms.toFixed(1)+'ms on the first frame')}
+  else if(skelSlow!==wasSlow){jslog('skeleton overlay '+(skelSlow?'slowing to every second frame':'back to every frame')+', '+skelMsAvg.toFixed(1)+'ms a frame')}
 }
 
 function applyCount(r){
@@ -499,6 +604,8 @@ function tick(){
     POSE.estimatePoses(src,{maxPoses:1,flipHorizontal:true}).then(function(p){
       poseMs=Date.now()-t0;
       var kps=p&&p[0]&&p[0].keypoints;
+      if(kps){var sw=src.videoWidth||src.width||1,sh=src.videoHeight||src.height||1;
+        for(var ki=0;ki<kps.length;ki++){kps[ki].x=kps[ki].x/sw;kps[ki].y=kps[ki].y/sh}}
       var best=0;
       if(kps)for(var i=0;i<kps.length;i++)if(kps[i].score>best)best=kps[i].score;
       if(best<0.25){
@@ -512,7 +619,10 @@ function tick(){
         noPoseFrames=0;
         if(darkWarned){darkWarned=false;$('hint').textContent=HINTS[kind]||'Follow the demo. Each clear rep counts.'}
       }
-      applyCount(kps?poseStep(kind,kps):{count:poseCount,motion:false});
+      var r=kps?poseStep(kind,kps):{count:poseCount,motion:false};
+      applyCount(r);
+      if(kps&&skelOn&&kind!=='cl'){skelN++;if(!(skelSlow&&(skelN%2)))drawSkel(kps,r)}
+      else clearSkel();
       poseBusy=false;
     }).catch(function(){poseBusy=false;moveTick(v)});
     return;
@@ -522,6 +632,7 @@ function tick(){
 /* The movement counter, kept as the fallback when the pose model is unavailable. */
 function moveTick(v){
   if(!det)return;
+  clearSkel();
   if(!poseState.logged){poseState.logged=1;jslog('step '+(seq[step]?seq[step].k:'?')+' counting with movement')}
   var W=48,H=Math.round(48*v.videoHeight/v.videoWidth);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
@@ -545,6 +656,14 @@ window.onNativeRing=function(){if(!inRing)startRing()};
    and the torch for real (tracks stopped, not just hidden). A real scheduled alarm is the one
    exception: it keeps ringing until the set is done, and the only way out is the ugly button below,
    which says what it is doing and leaves a line in Diagnostics. */
+$('skeltog').onclick=function(){
+  skelOn=!skelOn;
+  try{localStorage.setItem('tfBones',skelOn?'1':'0')}catch(e){}
+  this.textContent=skelOn?'Bones on':'Bones off';
+  if(!skelOn)clearSkel();
+  jslog('skeleton overlay '+(skelOn?'on':'off'));
+};
+$('skeltog').textContent=skelOn?'Bones on':'Bones off';
 $('stopdemo').onclick=function(){
   var d=$('demo');try{d.pause()}catch(e){}
   d.style.display='none';d.removeAttribute('src');
