@@ -19,13 +19,14 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
-
-import com.google.android.gms.ads.AdRequest;
-import com.google.android.gms.ads.AdSize;
-import com.google.android.gms.ads.AdView;
-import com.google.android.gms.ads.MobileAds;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,7 +44,8 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 /**
  * The only screen. A WebView draws the interface and this class does everything a web page
  * cannot: real alarms, the full-screen ring, the camera permission, battery exemption,
- * Google sign-in and the ad banner.
+ * Google sign-in. 5.4 dropped the ad banner: it earned nothing on a sideloaded build and its SDK
+ * was the only third-party code running during startup.
  */
 public class MainActivity extends Activity {
 
@@ -54,15 +56,33 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private LinearLayout root;
-    private LinearLayout adHolder;
-    private AdView banner;
     private boolean pageReady = false;
     private boolean ringPending = false;
+    private boolean askedExact = false;
     private PermissionRequest pendingGrant;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Crash.install(this);
+        try {
+            startUi();
+        } catch (Throwable t) {
+            // 5.4: never close silently. Save it, show it, let him copy it.
+            Crash.save(this, t);
+            Store.log(this, "startup failed: " + t);
+            showCrash("Squat Alarm could not finish starting.", t);
+            return;
+        }
+        String previous = Crash.last(this);
+        if (previous != null && previous.length() > 0) {
+            Store.log(this, "showing the previous crash");
+            showCrash("The last time the app opened it closed early. Here is what it hit.", previous);
+        }
+    }
+
+    private void startUi() {
+        Store.log(this, "onCreate");
 
         // Come up over the lock screen and wake the screen.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -126,16 +146,10 @@ public class MainActivity extends Activity {
         root.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        adHolder = new LinearLayout(this);
-        adHolder.setVisibility(View.GONE);
-        root.addView(adHolder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         setContentView(root);
 
         askStartupPermissions();
         handleIntent(getIntent());
-        loadAds();
     }
 
     @Override
@@ -235,31 +249,27 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "This Android version has no exact-alarm switch.", Toast.LENGTH_LONG).show();
     }
 
-    // ---------------- ads ----------------
-
-    private void loadAds() {
-        try {
-            MobileAds.initialize(this);
-            Store.log(this, "admob init requested");
-            web.postDelayed(this::showBanner, 2500);
-        } catch (Throwable t) {
-            Store.log(this, "admob unavailable: " + t);
-        }
-    }
-
-    private void showBanner() {
-        try {
-            if (banner != null || Store.ringing(this)) return;
-            banner = new AdView(this);
-            banner.setAdUnitId("ca-app-pub-3940256099942544/9214589741"); // Google test banner
-            banner.setAdSize(AdSize.BANNER);
-            adHolder.removeAllViews();
-            adHolder.addView(banner);
-            adHolder.setVisibility(View.VISIBLE);
-            banner.loadAd(new AdRequest.Builder().build());
-        } catch (Throwable t) {
-            Store.log(this, "banner failed: " + t);
-        }
+    /**
+     * 5.3: without this the alarm is only an inexact one and Doze may hold it for a long time.
+     * Asked once per app run, right after the first alarm is saved, so it happens at the moment
+     * the user cares instead of behind a button they never press.
+     */
+    private void askForAlarmPermissions() {
+        runOnUiThread(() -> {
+            try {
+                if (!Scheduler.canExact(MainActivity.this)) {
+                    if (!askedExact) {
+                        askedExact = true;
+                        Store.log(MainActivity.this, "exact-alarm grant missing, opening settings");
+                        openExactSettings();
+                    }
+                    return;
+                }
+                if (!ignoringBattery()) openBatterySettings();
+            } catch (Exception e) {
+                Store.log(MainActivity.this, "permission prompt failed: " + e);
+            }
+        });
     }
 
     // ---------------- js bridge ----------------
@@ -270,7 +280,13 @@ public class MainActivity extends Activity {
         public String getState() {
             try {
                 JSONObject o = new JSONObject();
-                o.put("alarms", Store.alarms(MainActivity.this));
+                JSONArray list = Store.alarms(MainActivity.this);
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject a = list.optJSONObject(i);
+                    if (a == null) continue;
+                    a.put("next", Scheduler.nextFor(a.optInt("hour", 6), a.optInt("minute", 0), a.optInt("days", 0)));
+                }
+                o.put("alarms", list);
                 o.put("ringing", Store.ringing(MainActivity.this));
                 o.put("ringTarget", Store.ringTarget(MainActivity.this));
                 o.put("ringLabel", Store.ringLabel(MainActivity.this));
@@ -311,6 +327,7 @@ public class MainActivity extends Activity {
                 Store.saveAlarms(MainActivity.this, a);
                 Scheduler.armAll(MainActivity.this);
                 Store.log(MainActivity.this, "saved alarm " + id + " " + in.optInt("hour") + ":" + in.optInt("minute"));
+                askForAlarmPermissions();
                 return (int) id;
             } catch (Exception e) {
                 Store.log(MainActivity.this, "save failed: " + e);
@@ -356,7 +373,6 @@ public class MainActivity extends Activity {
                     (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(Notifier.ID);
             Store.log(MainActivity.this, "dismissed by user");
-            runOnUiThread(() -> showBanner());
         }
 
         @JavascriptInterface
@@ -439,6 +455,87 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- crash screen ----------------
+
+    /**
+     * A plain native screen: the error in monospace, a Copy button and a way into the app.
+     * It is built by hand so it cannot itself depend on the WebView or on any library.
+     */
+    private void showCrash(String headline, Throwable t) {
+        java.io.StringWriter sw = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(sw));
+        showCrash(headline, sw.toString());
+    }
+
+    private void showCrash(String headline, final String detail) {
+        try {
+            float d = getResources().getDisplayMetrics().density;
+            int pad = (int) (18 * d);
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackgroundColor(0xFF06060C);
+            box.setPadding(pad, pad + (int) (24 * d), pad, pad);
+
+            TextView title = new TextView(this);
+            title.setText("Squat Alarm");
+            title.setTextColor(0xFFEEF0FF);
+            title.setTextSize(22);
+            box.addView(title);
+
+            TextView head = new TextView(this);
+            head.setText(headline);
+            head.setTextColor(0xFFB9BED6);
+            head.setTextSize(14);
+            head.setPadding(0, (int) (6 * d), 0, (int) (12 * d));
+            box.addView(head);
+
+            TextView body = new TextView(this);
+            body.setText(detail);
+            body.setTextColor(0xFFEEF0FF);
+            body.setTextSize(11);
+            body.setTypeface(android.graphics.Typeface.MONOSPACE);
+            body.setTextIsSelectable(true);
+            ScrollView sc = new ScrollView(this);
+            sc.addView(body);
+            box.addView(sc, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            Button copy = new Button(this);
+            copy.setText("Copy the error");
+            copy.setOnClickListener(v -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Squat Alarm error", detail));
+                    Toast.makeText(this, "Copied. Paste it anywhere.", Toast.LENGTH_LONG).show();
+                } catch (Exception e) {
+                    Toast.makeText(this, "Copy failed: " + e, Toast.LENGTH_LONG).show();
+                }
+            });
+            box.addView(copy);
+
+            Button open = new Button(this);
+            open.setText("Open the app anyway");
+            open.setOnClickListener(v -> {
+                Crash.clear(this);
+                recreate();
+            });
+            box.addView(open);
+
+            Button reset = new Button(this);
+            reset.setText("Clear this message");
+            reset.setOnClickListener(v -> {
+                Crash.clear(this);
+                Toast.makeText(this, "Cleared. Reopen the app.", Toast.LENGTH_SHORT).show();
+            });
+            box.addView(reset);
+
+            setContentView(box);
+        } catch (Throwable ignored) {
+            // If even this fails there is nothing left to try.
+        }
+    }
+
     // ---------------- lifecycle ----------------
 
     @Override
@@ -450,13 +547,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 5.3: a force-stop or an OEM cleanup can cancel every alarm this app owns, and the app
+        // is opened far more often than the phone is rebooted. Re-arm on every open.
+        try { Scheduler.armAll(this); } catch (Exception ignored) {}
         js("window.onNative&&window.onNative()");
-        if (!Store.ringing(this)) showBanner();
     }
 
     @Override
     protected void onDestroy() {
-        try { if (banner != null) banner.destroy(); } catch (Exception ignored) {}
         super.onDestroy();
     }
 }

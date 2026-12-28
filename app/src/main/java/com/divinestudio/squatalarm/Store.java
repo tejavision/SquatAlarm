@@ -70,6 +70,19 @@ public class Store {
     static String profileName(Context c) { return sp(c).getString("pName", ""); }
     static String profileEmail(Context c) { return sp(c).getString("pEmail", ""); }
 
+    // ---------- last fire ----------
+    /** Remembers the last alarm that actually rang, so the safety net does not ring it twice. */
+    static void setFired(Context c, long id) {
+        sp(c).edit().putLong("lastFiredId", id)
+                .putLong("lastFiredAt", System.currentTimeMillis()).apply();
+    }
+
+    /** When this alarm last rang, or 0 if it has not rung since the app was installed. */
+    static long lastFiredAt(Context c, long id) {
+        if (sp(c).getLong("lastFiredId", -1) != id) return 0;
+        return sp(c).getLong("lastFiredAt", 0);
+    }
+
     // ---------- diagnostics ----------
     static void log(Context c, String msg) {
         String t = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());

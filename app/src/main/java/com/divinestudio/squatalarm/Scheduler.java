@@ -16,15 +16,19 @@ import java.util.Calendar;
  * Arms real alarms.
  *
  * Android 12+ rules that this class exists to satisfy:
- *  - SCHEDULE_EXACT_ALARM must be granted, otherwise setAlarmClock / setExactAndAllowWhileIdle
- *    throw SecurityException. We ask for it and fall back to an inexact alarm if it is refused.
- *  - setAlarmClock is the strongest form: it survives Doze, shows the system alarm icon and is
- *    the one Android lets through to a background app.
- *  - Every alarm has to be re-armed after a reboot or a package update.
+ *  - setAlarmClock / setExactAndAllowWhileIdle need an exact-alarm grant, otherwise they throw
+ *    SecurityException. The manifest asks for both SCHEDULE_EXACT_ALARM and USE_EXACT_ALARM;
+ *    USE_EXACT_ALARM is granted at install to an alarm-clock app, which is why the alarm no
+ *    longer depends on the user finding the "Alarms & reminders" switch.
+ *  - If a grant is still missing, fall back to an exact idle-piercing alarm first and only then
+ *    to an inexact one, and say which one was used in the diagnostics log.
+ *  - Every alarm has to be re-armed after a reboot or a package update, and a 10-minute
+ *    repeating check re-arms anything the system or an aggressive battery saver dropped.
  */
 public class Scheduler {
 
     public static final String ACTION_RING = "com.divinestudio.squatalarm.RING";
+    public static final String ACTION_SAFETY = "com.divinestudio.squatalarm.SAFETY";
 
     static AlarmManager am(Context c) {
         return (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
@@ -55,6 +59,14 @@ public class Scheduler {
         return PendingIntent.getActivity(c, 4242, i, flags);
     }
 
+    static PendingIntent safetyIntent(Context c) {
+        Intent i = new Intent(c, SafetyReceiver.class);
+        i.setAction(ACTION_SAFETY);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(c, 777, i, flags);
+    }
+
     /** Next wall-clock time for an alarm's hour/minute/day mask, strictly in the future. */
     public static long nextFor(int hour, int minute, int days) {
         Calendar now = Calendar.getInstance();
@@ -83,17 +95,17 @@ public class Scheduler {
         PendingIntent pi = ringIntent(c, id);
         String how;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                a.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showIntent(c)), pi);
-                how = "setAlarmClock";
-            } else {
+            a.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showIntent(c)), pi);
+            how = "setAlarmClock";
+        } catch (SecurityException e1) {
+            try {
+                // Exact and allowed through Doze; the next best thing to an alarm clock.
                 a.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
-                how = "setExactAndAllowWhileIdle";
+                how = "setExactAndAllowWhileIdle (no exact-alarm grant)";
+            } catch (SecurityException e2) {
+                a.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                how = "INEXACT (no exact-alarm grant)";
             }
-        } catch (SecurityException e) {
-            // No exact-alarm permission: still ring, just not to the second.
-            a.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
-            how = "INEXACT (exact-alarm permission missing)";
         }
         Store.log(c, "armed id=" + id + " at=" + at + " via " + how);
     }
@@ -103,7 +115,23 @@ public class Scheduler {
         if (a != null) a.cancel(ringIntent(c, id));
     }
 
-    /** Re-arms every enabled alarm from now. Called on save, on boot and on time change. */
+    /**
+     * A repeating, permission-free check every 10 minutes. It re-arms every alarm and rings any
+     * alarm that was due but never fired, which is the case when Doze, an OEM battery saver or a
+     * force-stop swallowed the real alarm.
+     */
+    public static void armSafetyNet(Context c) {
+        AlarmManager a = am(c);
+        if (a == null) return;
+        try {
+            long first = System.currentTimeMillis() + 5 * 60 * 1000L;
+            a.setInexactRepeating(AlarmManager.RTC_WAKEUP, first, 10 * 60 * 1000L, safetyIntent(c));
+        } catch (Exception e) {
+            Store.log(c, "safety net failed: " + e);
+        }
+    }
+
+    /** Re-arms every enabled alarm from now. Called on save, on boot, on resume and on time change. */
     public static void armAll(Context c) {
         JSONArray a = Store.alarms(c);
         long soonest = Long.MAX_VALUE;
@@ -117,7 +145,45 @@ public class Scheduler {
             if (at < soonest) soonest = at;
         }
         Store.sp(c).edit().putLong("ourNext", soonest == Long.MAX_VALUE ? 0 : soonest).apply();
+        armSafetyNet(c);
         Store.log(c, "armAll done, " + a.length() + " alarm(s)");
+    }
+
+    /** True when this calendar day is allowed by the day mask (bit 0 = Monday). */
+    static boolean dayMatches(long when, int days) {
+        if (days == 0) return true;                 // one-off: any day
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(when);
+        int idx = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7;
+        return (days & (1 << idx)) != 0;
+    }
+
+    /**
+     * The id of an enabled alarm whose time has passed within the last {@code window} ms and
+     * which has not rung already, or 0 when there is none.
+     */
+    public static long dueAlarmId(Context c, long now, long window) {
+        JSONArray a = Store.alarms(c);
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null || !o.optBoolean("enabled", true)) continue;
+            long id = o.optLong("id");
+            Calendar cal = Calendar.getInstance();
+            cal.setTimeInMillis(now);
+            cal.set(Calendar.HOUR_OF_DAY, o.optInt("hour", 6));
+            cal.set(Calendar.MINUTE, o.optInt("minute", 0));
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+            for (int back = 0; back < 2; back++) {
+                long cand = cal.getTimeInMillis();
+                if (cand <= now && now - cand <= window && dayMatches(cand, o.optInt("days", 0))) {
+                    long fired = Store.lastFiredAt(c, id);
+                    if (fired == 0 || now - fired > 12 * 60 * 1000L) return id;
+                }
+                cal.add(Calendar.DAY_OF_YEAR, -1);
+            }
+        }
+        return 0;
     }
 
     public static long androidNext(Context c) {

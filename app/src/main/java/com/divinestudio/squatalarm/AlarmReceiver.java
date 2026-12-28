@@ -24,6 +24,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         int target = a == null ? 10 : a.optInt("target", 10);
 
         Store.setRinging(c, true, id, label, target);
+        Store.setFired(c, id);
         Store.log(c, "ALARM FIRED id=" + id + " label=" + label);
 
         Notifier.ensureChannel(c);
