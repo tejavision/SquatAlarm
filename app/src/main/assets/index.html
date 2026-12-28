@@ -297,6 +297,7 @@ function runStep(){
   }
   $('hint').textContent=HINTS[s.k]||'Follow the demo. Each clear rep counts.';
   det=makeDetector(s.k);poseCount=0;poseState={};loadPose();
+  jslog('step '+s.k+' counting with '+(POSE?'pose':'movement'));
   if(stream){clearInterval(loopT);loopT=setInterval(tick,70)}
   else startCam();
 }
@@ -328,14 +329,19 @@ var POSE=null,poseTried=false,poseBusy=false,poseCount=0,poseState={};
    MoveNet SinglePose Lightning, bundled in the APK, runs on the WebView's WebGL. No Play
    Services, no network, no download at ring time. If it cannot start, the movement counter
    below takes over so an alarm can still be dismissed. */
+function jslog(m){try{N.log(m)}catch(e){}}
 function loadPose(){
   if(POSE||poseTried)return Promise.resolve(POSE);
   poseTried=true;
-  if(typeof poseDetection==='undefined'||typeof tf==='undefined')return Promise.resolve(null);
+  if(typeof poseDetection==='undefined'||typeof tf==='undefined'){
+    jslog('pose scripts missing - counting with the movement counter');
+    return Promise.resolve(null);
+  }
   return tf.setBackend('webgl').then(function(){return tf.ready()}).then(function(){
     return poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
       {modelType:'SinglePose.Lightning',modelUrl:'movenet/model.json'});
-  }).then(function(d){POSE=d;upgradeIfFast();return POSE}).catch(function(){POSE=null;return null});
+  }).then(function(d){POSE=d;jslog('pose model ready (lightning)');upgradeIfFast();return POSE})
+    .catch(function(e){POSE=null;jslog('pose model failed: '+(e&&e.message?e.message:e)+' - counting with the movement counter');return null});
 }
 /* Two bundled models, same family. Lightning starts instantly and runs anywhere; if the phone
    turns out to have headroom, the app upgrades itself to Thunder, which is markedly better at
@@ -351,7 +357,8 @@ function upgradeIfFast(){
     if(avg>45)return;
     poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
       {modelType:'SinglePose.Thunder',modelUrl:'movenet-thunder/model.json'})
-      .then(function(d){POSE=d}).catch(function(){});
+      .then(function(d){POSE=d;jslog('pose model upgraded (thunder), avg lightning '+Math.round(avg)+'ms')})
+      .catch(function(e){jslog('thunder upgrade failed: '+(e&&e.message?e.message:e))});
   },400);
 }
 function K(kps,n){for(var i=0;i<kps.length;i++)if(kps[i].name===n)return kps[i];return null}
