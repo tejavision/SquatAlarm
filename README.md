@@ -45,4 +45,4 @@ Found a bug, or a rep count that does not count? [Open an issue](https://github.
 
 ## Status
 
-Not on Google Play. The banner uses Google's test ad unit, so no real ads are served. No signing key is in this repository, so the APK on the releases page was built on a development machine: a build from this source gets a different key and will not install over it.
+Not on Google Play. 5.4 removed the ad banner, so the app shows no ads at all. No signing key is in this repository, so a build from this source gets a different key and will not install over the APKs on the releases page.
