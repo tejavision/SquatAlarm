@@ -16,11 +16,15 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Squat Alarm ${{ github.ref_name }}
           body: |
-            Alarm that only stops when you do the squats.
+            Alarm that only stops when you do the exercises.
 
-            Demo clips for squats, push-ups, claps and the warm-up are bundled again.
+            6.4 draws a live skeleton over the camera: bones and joint dots from the same keypoints
+            the counter already uses, with the joint that decides the rep ringed and its live angle
+            next to the threshold. "Bones on/off" hides it and the choice is remembered. No face
+            points are drawn, nothing is recorded and nothing is uploaded.
 
-            Fixed in 5.0: exact alarms (setAlarmClock + SCHEDULE_EXACT_ALARM), alarms re-armed after reboot and package update, a full-screen-intent notification so the camera screen opens over the lock screen, battery-optimisation exemption, camera permission granted to the WebView, back button dead while ringing, squat count locked 5 to 50 while ringing.
+            Same package and same signing key as every build since 5.3, so it installs straight
+            over the version you have.
           files: release/*.apk
           draft: false
           prerelease: false
