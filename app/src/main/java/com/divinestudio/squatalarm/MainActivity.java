@@ -31,6 +31,7 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import androidx.webkit.WebViewAssetLoader;
 import androidx.credentials.CredentialManager;
 import androidx.credentials.CredentialManagerCallback;
 import androidx.credentials.GetCredentialRequest;
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
             "981380589561-o7q2jskdena6aah2f8mqskci79jpuupl.apps.googleusercontent.com";
 
     private WebView web;
+    private WebViewAssetLoader assetLoader;
     private LinearLayout root;
     private boolean pageReady = false;
     private boolean ringPending = false;
@@ -103,6 +105,12 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF06060C);
 
+        // 6.0: serve the bundled page over an https origin instead of file://, so the pose model
+        // and its weight files can be fetched from inside the WebView (file:// fetch is blocked).
+        assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
+
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -135,6 +143,12 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    WebView v, android.webkit.WebResourceRequest request) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+
+            @Override
             public void onPageFinished(WebView v, String url) {
                 pageReady = true;
                 Store.log(MainActivity.this, "ui ready");
@@ -142,7 +156,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        web.loadUrl("file:///android_asset/index.html");
+        web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
         root.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -398,6 +412,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void openFsi() { runOnUiThread(MainActivity.this::openFsiSettings); }
         @JavascriptInterface public void openBattery() { runOnUiThread(MainActivity.this::openBatterySettings); }
         @JavascriptInterface public void openExact() { runOnUiThread(MainActivity.this::openExactSettings); }
+
+        @JavascriptInterface
+        public void log(String m) {
+            try { Store.log(MainActivity.this, "js: " + m); } catch (Exception ignored) {}
+        }
 
         @JavascriptInterface
         public String getLog() { return Store.getLog(MainActivity.this); }

@@ -60,7 +60,7 @@ public class Notifier {
             b.setPriority(Notification.PRIORITY_MAX);
         }
         b.setSmallIcon(R.drawable.ic_alarm)
-                .setContentTitle("Squat Alarm")
+                .setContentTitle("Perfect Alarm")
                 .setContentText("Do your squats to stop the alarm")
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setOngoing(true)
