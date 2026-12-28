@@ -48,6 +48,9 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 #demo{position:absolute;right:12px;top:88px;width:104px;height:104px;border-radius:16px;background:#06060ccc;border:1px solid #ffffff22;object-fit:cover}
 #exname{position:relative;text-align:center;font-size:15px;font-weight:700;color:var(--blue);margin-top:6px}
 #flash{position:absolute;inset:0;background:#8b5cf6;opacity:0;pointer-events:none}
+#rctl{position:absolute;left:0;right:0;bottom:0;padding:10px 12px calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;gap:8px;justify-content:center;background:linear-gradient(to top,#000000cc,transparent)}
+#rctl button{flex:0 1 auto;padding:11px 16px;border-radius:12px;border:1px solid #ffffff2e;background:#0d0d18dd;color:#eef0ff;font-size:13px;font-weight:600}
+#rctl button.danger{background:#3a0d16ee;border-color:#ff4d6d;color:#ffd7e0}
 #camerr{display:none;position:relative;margin:16px 20px;padding:14px;border-radius:14px;background:#1a0b12;border:1px solid var(--bad);font-size:13px;line-height:1.5;color:#ffd7e0}
 #log{font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;color:#b9bed6;white-space:pre-wrap;max-height:300px;overflow:auto;background:#0b0b16;border:1px solid var(--line);border-radius:12px;padding:10px}
 #boot{position:fixed;inset:0;background:#06060c;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:50;transition:opacity .5s}
@@ -116,6 +119,11 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
   <div id="hint">Starting camera…</div>
   <div id="camerr"></div>
   <div id="flash"></div>
+  <div id="rctl">
+    <button id="stopdemo">Stop demo</button>
+    <button id="stoptest" style="display:none">Stop test alarm</button>
+    <button id="cantdo" class="danger" style="display:none">I cannot do this</button>
+  </div>
 </div>
 
 <!-- PROFILE -->
@@ -256,11 +264,14 @@ function startRing(){
   if(st.ws)seq.push({k:'ws',name:'Wall sit · hold it',secs:st.ws});
   step=0;reps=0;$('of').textContent='of '+t;$('cnt').textContent='0';
   $('rtitle').textContent='ALARM'+(st.ringLabel?' · '+st.ringLabel:'');
+  var isTest=(st.ringLabel==='Test');
+  $('stoptest').style.display=isTest?'block':'none';
+  $('cantdo').style.display=isTest?'none':'block';
+  $('stopdemo').style.display='block';
   show('ring');runStep();
 }
 function stopRing(){inRing=false;done=true;clearInterval(loopT);loopT=null;clearInterval(warmT);warmT=null;
-  if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}
-  $('vid').srcObject=null;}
+  releaseCamera();}
 function runStep(){
   if(step>=seq.length){finish();return}
   var s=seq[step];reps=0;lastC=0;
@@ -297,7 +308,6 @@ function runStep(){
   }
   $('hint').textContent=HINTS[s.k]||'Follow the demo. Each clear rep counts.';
   det=makeDetector(s.k);poseCount=0;poseState={};loadPose();
-  jslog('step '+s.k+' counting with '+(POSE?'pose':'movement'));
   if(stream){clearInterval(loopT);loopT=setInterval(tick,70)}
   else startCam();
 }
@@ -330,6 +340,64 @@ var POSE=null,poseTried=false,poseBusy=false,poseCount=0,poseState={};
    Services, no network, no download at ring time. If it cannot start, the movement counter
    below takes over so an alarm can still be dismissed. */
 function jslog(m){try{N.log(m)}catch(e){}}
+
+/* ---------------- low light ----------------
+   6.3: three things, in order of how much they help.
+   1. Torch: when the room reads dark, switch the phone's light on; off again when it is bright.
+      Tried on the camera track first, then through the app's own camera2 bridge.
+   2. Gain: the frame handed to the model is brightened by a measured gain plus a contrast lift, so
+      a dim room is not a black rectangle to the network.
+   3. Model: in the dark the bigger model is preferred even though it is slower, because a wrong
+      count costs more than a slow one.
+   And if the pose still cannot be seen, the screen says so instead of quietly falling back. */
+var proc=document.createElement('canvas'),pcx=proc.getContext('2d');
+var tiny=document.createElement('canvas');tiny.width=16;tiny.height=16;
+var tcx=tiny.getContext('2d',{willReadFrequently:true});
+var lightAvg=0,torchOn=false,noPoseFrames=0,darkWarned=false;
+
+function measureLight(v){
+  try{
+    tcx.drawImage(v,0,0,16,16);
+    var d=tcx.getImageData(0,0,16,16).data,s=0;
+    for(var i=0;i<d.length;i+=4)s+=d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114;
+    return s/256;
+  }catch(e){return 128}
+}
+function setTorch(on){
+  if(torchOn===on)return;
+  torchOn=on;
+  var t=stream&&stream.getVideoTracks&&stream.getVideoTracks()[0];
+  try{
+    if(t&&t.getCapabilities){
+      var caps=t.getCapabilities();
+      if(caps&&caps.torch){t.applyConstraints({advanced:[{torch:on}]});jslog('torch '+(on?'on':'off')+' on the camera track');return}
+    }
+  }catch(e){}
+  try{N.torch(on);jslog('torch '+(on?'on':'off')+' through the app');}catch(e){jslog('torch '+(on?'on':'off')+' failed: '+e)}
+}
+function adaptLight(v){
+  var m=measureLight(v);
+  lightAvg=lightAvg?lightAvg*0.7+m*0.3:m;
+  if(lightAvg<70&&!torchOn)setTorch(true);
+  else if(lightAvg>118&&torchOn)setTorch(false);
+  if(lightAvg<95){
+    if(proc.width!==256){proc.width=256;proc.height=256}
+    var gain=Math.min(3.4,Math.max(1,150/Math.max(lightAvg,18)));
+    pcx.filter='brightness('+gain.toFixed(2)+') contrast(1.08)';
+    pcx.drawImage(v,0,0,256,256);
+    pcx.filter='none';
+    return proc;
+  }
+  return v;
+}
+/* Releases the camera for real: tracks stopped, torch off, detector dropped. */
+function releaseCamera(){
+  if(torchOn)setTorch(false);
+  if(stream){try{stream.getTracks().forEach(function(t){t.stop()})}catch(e){}stream=null}
+  var v=$('vid');if(v)v.srcObject=null;
+  POSE=null;poseTried=false;poseBusy=false;
+  jslog('camera released');
+}
 function loadPose(){
   if(POSE||poseTried)return Promise.resolve(POSE);
   poseTried=true;
@@ -354,7 +422,9 @@ function upgradeIfFast(){
     if(poseSamples.length<12)return;
     clearInterval(iv);
     var avg=poseSamples.reduce(function(a,b){return a+b},0)/poseSamples.length;
-    if(avg>45)return;
+    // In a dark room accuracy beats latency, so allow a slower model.
+    var budget=(lightAvg<80)?95:45;
+    if(avg>budget){jslog('staying on lightning, '+Math.round(avg)+'ms against a '+budget+'ms budget');return}
     poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
       {modelType:'SinglePose.Thunder',modelUrl:'movenet-thunder/model.json'})
       .then(function(d){POSE=d;jslog('pose model upgraded (thunder), avg lightning '+Math.round(avg)+'ms')})
@@ -423,10 +493,25 @@ function tick(){
   if(POSE&&kind!=='cl'){
     if(poseBusy)return;
     poseBusy=true;
+    if(!poseState.logged){poseState.logged=1;jslog('step '+kind+' counting with pose')}
+    var src=adaptLight(v);
     var t0=Date.now();
-    POSE.estimatePoses(v,{maxPoses:1,flipHorizontal:true}).then(function(p){
+    POSE.estimatePoses(src,{maxPoses:1,flipHorizontal:true}).then(function(p){
       poseMs=Date.now()-t0;
       var kps=p&&p[0]&&p[0].keypoints;
+      var best=0;
+      if(kps)for(var i=0;i<kps.length;i++)if(kps[i].score>best)best=kps[i].score;
+      if(best<0.25){
+        noPoseFrames++;
+        if(noPoseFrames===18){
+          darkWarned=true;
+          $('hint').textContent='Too dark to see you - turn a light on, or step into a brighter spot.';
+          jslog('low light: no body found for 18 frames, light '+Math.round(lightAvg)+', torch '+(torchOn?'on':'off'));
+        }
+      }else{
+        noPoseFrames=0;
+        if(darkWarned){darkWarned=false;$('hint').textContent=HINTS[kind]||'Follow the demo. Each clear rep counts.'}
+      }
       applyCount(kps?poseStep(kind,kps):{count:poseCount,motion:false});
       poseBusy=false;
     }).catch(function(){poseBusy=false;moveTick(v)});
@@ -437,6 +522,7 @@ function tick(){
 /* The movement counter, kept as the fallback when the pose model is unavailable. */
 function moveTick(v){
   if(!det)return;
+  if(!poseState.logged){poseState.logged=1;jslog('step '+(seq[step]?seq[step].k:'?')+' counting with movement')}
   var W=48,H=Math.round(48*v.videoHeight/v.videoWidth);
   if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
   cx.drawImage(v,0,0,W,H);
@@ -453,6 +539,35 @@ function finish(){
   setTimeout(function(){N.dismiss();inRing=false;show('list');refresh()},700);
 }
 window.onNativeRing=function(){if(!inRing)startRing()};
+
+/* ---------------- stopping things ----------------
+   Anything that runs continuously on this screen has a visible Stop. Stopping releases the camera
+   and the torch for real (tracks stopped, not just hidden). A real scheduled alarm is the one
+   exception: it keeps ringing until the set is done, and the only way out is the ugly button below,
+   which says what it is doing and leaves a line in Diagnostics. */
+$('stopdemo').onclick=function(){
+  var d=$('demo');try{d.pause()}catch(e){}
+  d.style.display='none';d.removeAttribute('src');
+  jslog('demo stopped by hand');
+};
+$('stoptest').onclick=function(){
+  jslog('test alarm stopped by hand');
+  try{N.dismiss()}catch(e){}
+  stopRing();inRing=false;done=true;
+  show('list');refresh();
+};
+$('cantdo').onclick=function(){
+  if(!confirm('Give up on this alarm? It will stop ringing and be logged as a failure.'))return;
+  jslog('alarm given up by hand - logged as a failure');
+  try{N.dismiss()}catch(e){}
+  stopRing();inRing=false;done=true;
+  show('list');refresh();
+};
+window.onAppPause=function(){
+  // Leaving the app must never leave the camera or the torch running.
+  if(!(st&&st.ringing)){stopRing();}
+  else{jslog('app paused while ringing, camera kept for the count');}
+};
 
 /* ---------------- motion detector ----------------
    Counts a rep from the camera: it tracks the vertical centre of whatever is moving,
