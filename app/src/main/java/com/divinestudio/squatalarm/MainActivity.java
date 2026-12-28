@@ -413,6 +413,33 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void openBattery() { runOnUiThread(MainActivity.this::openBatterySettings); }
         @JavascriptInterface public void openExact() { runOnUiThread(MainActivity.this::openExactSettings); }
 
+        /** Torch for a dark room. The WebView's own torch constraint is tried first; this is the
+         *  fallback for when the camera stack refuses it. No extra permission: CAMERA is enough. */
+        @JavascriptInterface
+        public void torch(final boolean on) {
+            runOnUiThread(() -> {
+                try {
+                    android.hardware.camera2.CameraManager cm =
+                            (android.hardware.camera2.CameraManager) getSystemService(CAMERA_SERVICE);
+                    if (cm == null) return;
+                    for (String id : cm.getCameraIdList()) {
+                        android.hardware.camera2.CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+                        Boolean flash = ch.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                        Integer facing = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                        if (flash != null && flash && facing != null
+                                && facing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK) {
+                            cm.setTorchMode(id, on);
+                            Store.log(MainActivity.this, "torch " + (on ? "on" : "off") + " (native)");
+                            return;
+                        }
+                    }
+                    Store.log(MainActivity.this, "torch: this phone reports no flash unit");
+                } catch (Exception e) {
+                    Store.log(MainActivity.this, "torch failed: " + e);
+                }
+            });
+        }
+
         @JavascriptInterface
         public void log(String m) {
             try { Store.log(MainActivity.this, "js: " + m); } catch (Exception ignored) {}
@@ -570,6 +597,13 @@ public class MainActivity extends Activity {
         // is opened far more often than the phone is rebooted. Re-arm on every open.
         try { Scheduler.armAll(this); } catch (Exception ignored) {}
         js("window.onNative&&window.onNative()");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // 6.3: tell the page, so it can stop the camera and the torch when the app leaves the screen.
+        js("window.onAppPause&&window.onAppPause()");
     }
 
     @Override
