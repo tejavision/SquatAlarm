@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <!-- 5.3: granted automatically to an alarm-clock app on Android 13+, so the alarm
+         does not depend on the user finding the "Alarms & reminders" switch. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
@@ -24,10 +27,6 @@
         android:roundIcon="@drawable/ic_alarm"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
-
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713"/>
 
         <activity
             android:name=".MainActivity"
@@ -55,6 +54,10 @@
                 <action android:name="com.divinestudio.squatalarm.RING"/>
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".SafetyReceiver"
+            android:exported="false"/>
 
         <receiver
             android:name=".BootReceiver"
