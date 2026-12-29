@@ -10,21 +10,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # The tag and the build in release/ have to describe the same version, and there has to be
+      # exactly one APK, or the release ships the wrong file. Both failures have happened before.
+      - name: Check the tag matches the app version
+        run: |
+          set -e
+          v=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle | head -1)
+          echo "build.gradle versionName: $v / tag: ${GITHUB_REF_NAME}"
+          if [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match versionName '$v' in app/build.gradle"
+            exit 1
+          fi
+          n=$(ls -1 release/*.apk 2>/dev/null | wc -l)
+          if [ "$n" -ne 1 ]; then
+            echo "::error::release/ must hold exactly one APK, found $n"
+            exit 1
+          fi
+          ls -l release/*.apk
+
+      # The release body carries no changelog on purpose: a hardcoded list goes stale the moment
+      # the next version is tagged, and it has already shipped 6.4 notes under a 6.5 tag. The
+      # install note is fixed, and the changes come from the commit list GitHub generates.
       - name: Create release with the APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Squat Alarm ${{ github.ref_name }}
+          name: Perfect Alarm ${{ github.ref_name }}
           body: |
             Alarm that only stops when you do the exercises.
 
-            6.4 draws a live skeleton over the camera: bones and joint dots from the same keypoints
-            the counter already uses, with the joint that decides the rep ringed and its live angle
-            next to the threshold. "Bones on/off" hides it and the choice is remembered. No face
-            points are drawn, nothing is recorded and nothing is uploaded.
+            Install the APK below. Same package and same signing key as every build since 5.3, so it installs straight over the version you have and your alarms and settings stay.
 
-            Same package and same signing key as every build since 5.3, so it installs straight
-            over the version you have.
+            What changed in this version: the commit list below, and BUILD-NOTES.md in the repository.
+          generate_release_notes: true
           files: release/*.apk
           draft: false
           prerelease: false
