@@ -46,6 +46,11 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
 #bar{position:relative;height:10px;border-radius:999px;background:#ffffff1f;margin:16px 24px;overflow:hidden}
 #fill{height:100%;width:0;background:var(--g);transition:width .2s}
 #hint{position:relative;text-align:center;font-size:14px;color:#cfd3ea;padding:0 24px;line-height:1.45}
+/* 6.5: what to do about the picture itself (framing, lens, light). It sits under the exercise
+   hint and never replaces it, so a rep instruction is never lost to a camera message. */
+#guide{display:none;position:relative;margin:12px 20px 0;padding:11px 14px;border-radius:14px;background:#241a06ee;border:1px solid #ffd166;color:#ffe6a6;font-size:13px;line-height:1.45;text-align:left}
+#guide b{color:#fff}
+#vid.mirror{transform:scaleX(-1)}
 #demo{position:absolute;right:12px;top:88px;width:104px;height:104px;border-radius:16px;background:#06060ccc;border:1px solid #ffffff22;object-fit:cover}
 #exname{position:relative;text-align:center;font-size:15px;font-weight:700;color:var(--blue);margin-top:6px}
 #flash{position:absolute;inset:0;background:#8b5cf6;opacity:0;pointer-events:none}
@@ -80,6 +85,19 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
     </div>
     <button class="btn ghost" id="perm">Fix these for me</button>
     <button class="btn ghost" id="test">Test alarm in 10 seconds</button>
+  </div>
+  <div class="card" id="tips">
+    <div class="lbl">Camera tips</div>
+    <div class="note">
+      <b style="color:var(--txt)">Wipe the lens</b> with a soft cloth before bed. A smudge is the
+      usual reason the picture looks soft and the skeleton drifts.<br><br>
+      <b style="color:var(--txt)">Use the back camera</b> and prop the phone 2 to 3 metres away, so
+      your feet and head both fit. Held at arm's length, either camera only shows your chest.<br><br>
+      <b style="color:var(--txt)">Put the light in front of you.</b> With the back camera the torch
+      lights you from the phone; a window or a lamp behind you leaves you in silhouette.<br><br>
+      <b style="color:var(--txt)">Do not hold the phone.</b> Prop it on a shelf, a bottle or a stand.
+      A phone in your hand moves the whole frame, and a moving frame is what makes the bones jump.
+    </div>
   </div>
   <button class="btn ghost" id="diagbtn">Diagnostics</button>
 </div>
@@ -119,10 +137,12 @@ input,select{width:100%;background:#0b0b16;border:1px solid var(--line);border-r
   <div id="cntwrap"><div id="cnt">0</div><div id="of">of 10</div></div>
   <div id="bar"><div id="fill"></div></div>
   <div id="hint">Starting camera…</div>
+  <div id="guide"></div>
   <div id="camerr"></div>
   <div id="flash"></div>
   <div id="rctl">
     <button id="skeltog">Bones on</button>
+    <button id="camsw">Camera: back</button>
     <button id="stopdemo">Stop demo</button>
     <button id="stoptest" style="display:none">Stop test alarm</button>
     <button id="cantdo" class="danger" style="display:none">I cannot do this</button>
@@ -159,6 +179,11 @@ var $=function(i){return document.getElementById(i)};
 var N=(typeof window.Native!=='undefined'&&window.Native)?window.Native:{};
 var st={},ed=null,view='list',inRing=false,stream=null,loopT=null,seq=null,step=0,reps=0,warmLeft=0,warmT=null,done=false,lastC=0,wsMotion=0;
 var DN=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+/* 6.5: which camera the ring screen opens. Both work; the back one is the one that can light the
+   room with its torch and the one that frames a whole body from 2-3 m away, so it is the default.
+   The choice is remembered between launches. */
+var camFacing='back';
+try{if(localStorage.getItem('tfCam')==='user')camFacing='user'}catch(e){}
 function pad(n){return (n<10?'0':'')+n}
 function clampS(v){v=Math.round(v);return v<5?5:v>50?50:v}
 function clampX2(v){v=Math.round(v);return v<0?0:v>50?50:v}
@@ -267,6 +292,8 @@ function startRing(){
   if(st.ws)seq.push({k:'ws',name:'Wall sit · hold it',secs:st.ws});
   step=0;reps=0;$('of').textContent='of '+t;$('cnt').textContent='0';
   $('rtitle').textContent='ALARM'+(st.ringLabel?' · '+st.ringLabel:'');
+  $('guide').style.display='none';$('guide').innerHTML='';guideUntil=0;
+  softStreak=0;sharpN=0;roi=null;noPoseFrames=0;poseFloor=0.22;
   var isTest=(st.ringLabel==='Test');
   $('stoptest').style.display=isTest?'block':'none';
   $('cantdo').style.display=isTest?'none':'block';
@@ -315,21 +342,59 @@ function runStep(){
   if(stream){clearInterval(loopT);loopT=setInterval(tick,70)}
   else startCam();
 }
+function camName(){return camFacing==='user'?'front':'back'}
+function camConstraint(){
+  return {video:{facingMode:{ideal:camFacing},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},audio:false};
+}
+/* The preview is mirrored for the front camera, the way a selfie view is. The model is fed the
+   unmirrored frame and its keypoints are mirrored to match the preview, so the bones sit on the
+   body on screen whichever camera is in use. */
+function applyMirror(){var v=$('vid');if(v)v.className=(camFacing==='user')?'mirror':''}
+function stopStream(){
+  if(stream){try{stream.getTracks().forEach(function(t){t.stop()})}catch(e){}stream=null}
+  var v=$('vid');if(v)v.srcObject=null;
+}
 function startCam(){
   if(stream)return;
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){camFail('This WebView cannot open the camera.');return}
-  navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false})
+  $('camsw').textContent='Camera: '+camName();
+  navigator.mediaDevices.getUserMedia(camConstraint())
   .then(function(s){
     if(!inRing){s.getTracks().forEach(function(t){t.stop()});return}
-    stream=s;var v=$('vid');v.srcObject=s;v.play&&v.play();
+    stream=s;var v=$('vid');v.srcObject=s;applyMirror();v.play&&v.play();
     $('camerr').style.display='none';
+    try{
+      var tr=s.getVideoTracks()[0],caps=tr&&tr.getCapabilities?tr.getCapabilities():null;
+      if(caps&&caps.focusMode&&caps.focusMode.indexOf('continuous')>=0)tr.applyConstraints({advanced:[{focusMode:'continuous'}]});
+    }catch(e){}
     det=makeDetector(seq[step].k);poseCount=0;poseState={};loadPose();
     clearInterval(loopT);loopT=setInterval(tick,70);
+    setTimeout(function(){jslog('camera '+camName()+' '+(v.videoWidth||'?')+'x'+(v.videoHeight||'?')+(torchOn?' with the torch':''))},900);
   }).catch(function(e){
     var n=e&&e.name;
     if(n==='NotAllowedError'||n==='SecurityError')camFail('Camera is blocked. Android Settings → Apps → Perfect Alarm → Permissions → Camera → Allow.');
+    else if(camFacing==='back'){
+      /* A phone with no back camera, or one the WebView cannot open: fall back to the front one
+         rather than leaving the alarm without a camera. */
+      jslog('back camera failed ('+(n||'unknown')+'), trying the front camera');
+      camFacing='user';startCam();
+    }
     else camFail('Camera did not start ('+(n||'unknown')+'). Close any other camera app and tap retry.');
   });
+}
+/* Switching mid-set keeps the reps already done: only the stream and the phase are reset. */
+function switchCam(){
+  camFacing=(camFacing==='user')?'back':'user';
+  try{localStorage.setItem('tfCam',camFacing)}catch(e){}
+  $('camsw').textContent='Camera: '+camName();
+  jslog('camera switched to the '+camName()+' camera');
+  if(torchOn)setTorch(false);
+  stopStream();
+  roi=null;noPoseFrames=0;poseState={};poseFloor=0.22;softStreak=0;
+  startCam();
+  guideShow('action',camFacing==='back'
+    ? 'Back camera. Prop the phone 2 to 3 m away so your feet are in view; the torch lights you from the phone.'
+    : 'Front camera. Prop the phone so your whole body fits; held in your hand it shows only your chest.',7000);
 }
 function camFail(m){
   var e=$('camerr');e.style.display='block';
@@ -337,7 +402,11 @@ function camFail(m){
   $('retry').onclick=function(){e.style.display='none';N.requestPermissions();setTimeout(function(){stream=null;startCam()},800)};
 }
 var cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true}),det=null;
-var POSE=null,poseTried=false,poseBusy=false,poseCount=0,poseState={};
+var POSE=null,poseTried=false,poseBusy=false,poseCount=0,poseState={},poseT0=0;
+/* A joint only counts as seen above this score. It is lowered when the person is small in the frame
+   (2-3 m away with the back camera), because a distant body scores lower even when it is tracked
+   perfectly well. Judging a distant body by an arm's-length threshold is what made the count stop. */
+var poseFloor=0.22;
 
 /* ---------------- pose model ----------------
    MoveNet SinglePose Lightning, bundled in the APK, runs on the WebView's WebGL. No Play
@@ -377,22 +446,110 @@ function setTorch(on){
       if(caps&&caps.torch){t.applyConstraints({advanced:[{torch:on}]});jslog('torch '+(on?'on':'off')+' on the camera track');return}
     }
   }catch(e){}
-  try{N.torch(on);jslog('torch '+(on?'on':'off')+' through the app');}catch(e){jslog('torch '+(on?'on':'off')+' failed: '+e)}
+  try{
+    if(camFacing==='back'){N.torch(on);jslog('torch '+(on?'on':'off')+' through the app')}
+    else jslog('torch not used: the front camera has no flash')
+  }catch(e){jslog('torch '+(on?'on':'off')+' failed: '+e)}
 }
-function adaptLight(v){
-  var m=measureLight(v);
-  lightAvg=lightAvg?lightAvg*0.7+m*0.3:m;
-  if(lightAvg<70&&!torchOn)setTorch(true);
-  else if(lightAvg>118&&torchOn)setTorch(false);
-  if(lightAvg<95){
-    if(proc.width!==256){proc.width=256;proc.height=256}
-    var gain=Math.min(3.4,Math.max(1,150/Math.max(lightAvg,18)));
-    pcx.filter='brightness('+gain.toFixed(2)+') contrast(1.08)';
-    pcx.drawImage(v,0,0,256,256);
-    pcx.filter='none';
-    return proc;
+/* 6.5: the frame the model sees, and the guidance that goes with it.
+   Two problems are handled here at once. A dim room is still brightened (6.3). And the frame is
+   cropped to the person found in the previous frame, so someone standing 2-3 m away is as large in
+   the model's 256x256 input as someone at arm's length. The crop is square in pixels on purpose: a
+   stretched input would bend the joint angles that the reps are judged on. */
+var roi=null,roiMisses=0,softStreak=0,sharpLast=0,sharpN=0;
+var sharpCv=document.createElement('canvas');sharpCv.width=96;sharpCv.height=96;
+var scx=sharpCv.getContext('2d',{willReadFrequently:true});
+function prepareFrame(v){
+  var vw=v.videoWidth||0,vh=v.videoHeight||0;if(!vw||!vh)return null;
+  var W=256,H=256;
+  if(proc.width!==W||proc.height!==H){proc.width=W;proc.height=H}
+  var sx,sy,sw,sh;
+  if(roi){
+    var side=Math.max(roi.w*vw,roi.h*vh);
+    side=Math.min(side,Math.min(vw,vh));
+    var cx=(roi.x+roi.w/2)*vw,cy=(roi.y+roi.h/2)*vh;
+    sx=Math.max(0,Math.min(vw-side,cx-side/2));sy=Math.max(0,Math.min(vh-side,cy-side/2));sw=sh=side;
+  }else{
+    sw=sh=Math.min(vw,vh);sx=(vw-sw)/2;sy=(vh-sh)/2;
   }
-  return v;
+  var gain=lightAvg<95?Math.min(3.4,Math.max(1,150/Math.max(lightAvg,18))):1;
+  pcx.filter=gain>1?('brightness('+gain.toFixed(2)+') contrast(1.08)'):'none';
+  pcx.drawImage(v,sx,sy,sw,sh,0,0,W,H);
+  pcx.filter='none';
+  return {canvas:proc,W:W,H:H,x0:sx,y0:sy,w:sw,h:sh,vw:vw,vh:vh};
+}
+/* Keypoints come back in the crop's pixels; this puts them back in whole-frame 0..1 coordinates. */
+function unmapKps(kps,f){
+  for(var i=0;i<kps.length;i++){
+    kps[i].x=(f.x0+(kps[i].x/f.W)*f.w)/f.vw;
+    kps[i].y=(f.y0+(kps[i].y/f.H)*f.h)/f.vh;
+  }
+}
+function boxOf(kps){
+  var x0=1,y0=1,x1=0,y1=0,n=0;
+  for(var i=0;i<kps.length;i++){var k=kps[i];if(!k||k.score<0.2)continue;
+    if(k.x<x0)x0=k.x;if(k.y<y0)y0=k.y;if(k.x>x1)x1=k.x;if(k.y>y1)y1=k.y;n++}
+  if(n<4)return null;
+  var pad=0.35*(x1-x0),padY=0.35*(y1-y0);
+  x0=Math.max(0,x0-pad);y0=Math.max(0,y0-padY);x1=Math.min(1,x1+pad);y1=Math.min(1,y1+padY);
+  return {x:x0,y:y0,w:Math.max(0.15,x1-x0),h:Math.max(0.15,y1-y0)};
+}
+/* Sharpness: mean |laplacian| of the frame the model is looking at. A smeared lens and a smeared
+   shirt both read low; it is a hint for the person, never a reason to stop counting. */
+function measureSharp(src){
+  try{
+    scx.drawImage(src,0,0,96,96);
+    var d=scx.getImageData(0,0,96,96).data,g=new Float32Array(96*96);
+    for(var i=0,j=0;j<g.length;i+=4,j++)g[j]=d[i]*0.299+d[i+1]*0.587+d[i+2]*0.114;
+    var s=0,n=0;
+    for(var y=2;y<94;y++)for(var x=2;x<94;x++){
+      var k=y*96+x;
+      s+=Math.abs(4*g[k]-g[k-1]-g[k+1]-g[k-96]-g[k+96]);n++;
+    }
+    return s/n;
+  }catch(e){return 99}
+}
+var guideKey='',guideUntil=0;
+/* Two kinds of message share the strip under the counter: an action message ("back camera on") that
+   stays for a few seconds, and the frame diagnosis, which is re-decided on every frame and goes away
+   the moment the picture is usable again. A single bad frame must not leave a warning sitting there. */
+function guideShow(key,text,ms){
+  var g=$('guide');if(!g)return;
+  if(g.style.display==='block'&&guideKey&&guideKey!=='frame'&&key==='frame'&&Date.now()<guideUntil)return;
+  guideKey=key;
+  if(g.innerHTML!==text)g.innerHTML=text;
+  g.style.display='block';guideUntil=Date.now()+(ms||6000);
+}
+function guideClear(){
+  var g=$('guide');if(!g)return;
+  if(guideKey!=='frame')return;
+  guideKey='';g.style.display='none';g.innerHTML='';
+}
+/* Plain words about the picture, in priority order. Framing first because it is the one the user
+   can fix in a second, then light, then a soft lens, then nothing at all. Every condition has to
+   hold for a few frames before it is shown, so one stray frame cannot put a warning on the screen. */
+var feetMiss=0,smallN=0,noBodyN=0;
+function diagnose(kind,kps,best){
+  var floor=poseFloor||0.22;
+  function sc(n){var k=K(kps,n);return k?k.score:0}
+  if(best<floor){
+    feetMiss=0;smallN=0;noBodyN++;
+    if(noBodyN<4)return;
+    if(lightAvg<62)guideShow('frame','Too dark to see you. Turn a light on, or step into a brighter spot.');
+    else if(softStreak>=4)guideShow('frame','The picture is soft. <b>Wipe the lens</b> with a cloth, and put the light in front of you.');
+    else guideShow('frame','No body in view. Stand where the camera can see you and hold still for a second.');
+    return;
+  }
+  noBodyN=0;
+  var bb=boxOf(kps),bh=bb?bb.h:0;
+  var feet=Math.max(sc('left_ankle'),sc('right_ankle'));
+  var needsFeet=(kind==='sq'||kind==='jj'||kind==='sk');
+  if(needsFeet&&feet<floor)feetMiss++;else feetMiss=0;
+  if(bh&&bh<0.45)smallN++;else smallN=0;
+  if(needsFeet&&feetMiss>=5)guideShow('frame','Only your top half is in view. <b>Step back until your feet are visible</b>, and prop the phone up instead of holding it.');
+  else if(smallN>=5)guideShow('frame','You are small in the frame. <b>Move closer</b>, or bring the phone nearer.');
+  else if(softStreak>=4&&best<0.55)guideShow('frame','The picture is soft. <b>Wipe the lens</b> with a cloth, and keep the light in front of you.');
+  else guideClear();
 }
 /* Releases the camera for real: tracks stopped, torch off, detector dropped. */
 function releaseCamera(){
@@ -437,7 +594,8 @@ function upgradeIfFast(){
 }
 function K(kps,n){for(var i=0;i<kps.length;i++)if(kps[i].name===n)return kps[i];return null}
 function angle(a,b,c){
-  if(!a||!b||!c||a.score<0.25||b.score<0.25||c.score<0.25)return null;
+  var f=poseFloor||0.22;
+  if(!a||!b||!c||a.score<f||b.score<f||c.score<f)return null;
   var v1x=a.x-b.x,v1y=a.y-b.y,v2x=c.x-b.x,v2y=c.y-b.y;
   var d=(v1x*v2x+v1y*v2y)/(Math.sqrt(v1x*v1x+v1y*v1y)*Math.sqrt(v2x*v2x+v2y*v2y)||1);
   return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI;
@@ -446,11 +604,17 @@ function angle(a,b,c){
    Every return also carries what the overlay prints: the joint that decides this rep, its live
    value, and the threshold it is being judged against. Keypoints arrive normalised to 0..1. */
 function poseStep(kind,kps){
-  var s=poseState,now=Date.now();
+  var s=poseState,now=Date.now(),f=poseFloor||0.22;
   var ls=K(kps,'left_shoulder'),rs=K(kps,'right_shoulder'),le=K(kps,'left_elbow'),re=K(kps,'right_elbow'),
       lw=K(kps,'left_wrist'),rw=K(kps,'right_wrist'),lh=K(kps,'left_hip'),rh=K(kps,'right_hip'),
       lk=K(kps,'left_knee'),rk=K(kps,'right_knee'),la=K(kps,'left_ankle'),ra=K(kps,'right_ankle');
-  var seen=((ls&&ls.score>0.3)||(lh&&lh.score>0.3))||false;
+  var seen=((ls&&ls.score>f)||(lh&&lh.score>f))||false;
+  /* How tall the body is in the frame. Every distance threshold below is a fraction of this, so a
+     hop or a step counts the same at arm's length and at three metres. */
+  var bodyH=0;
+  if(ls&&la&&ls.score>f&&la.score>f)bodyH=Math.abs(la.y-ls.y);
+  else if(ls&&ra&&ls.score>f&&ra.score>f)bodyH=Math.abs(ra.y-ls.y);
+  else if(lh&&lk&&lh.score>f&&lk.score>f)bodyH=Math.abs(lh.y-lk.y)*2.6;
   if(kind==='sq'||kind==='pu'){
     var aL = kind==='sq' ? angle(lh,lk,la) : angle(ls,le,lw);
     var aR = kind==='sq' ? angle(rh,rk,ra) : angle(rs,re,rw);
@@ -465,26 +629,41 @@ function poseStep(kind,kps){
     return{count:poseCount,motion:seen,val:val,thr:thr,hl:hl};
   }
   if(kind==='jj'){
-    if(!la||!ra||!ls||!rs)return{count:poseCount,motion:seen,val:'arms --',thr:'open >1.6 · closed <1.0',hl:['left_ankle','right_ankle']};
+    if(!la||!ra||!ls||!rs||Math.max(la.score,ra.score)<f)
+      return{count:poseCount,motion:seen,val:'arms --',thr:'open >1.6 · closed <1.0',hl:['left_ankle','right_ankle']};
     var sw=Math.abs(ls.x-rs.x)||0.001,feet=Math.abs(la.x-ra.x),ratio=feet/sw;
     if(s.phase!=='open'&&ratio>1.6){s.phase='open'}
     else if(s.phase==='open'&&ratio<1.0){s.phase='closed';if(now-(s.t||0)>300){poseCount++;s.t=now}}
     return{count:poseCount,motion:seen,val:'arms '+ratio.toFixed(2)+'x',thr:'open >1.6 · closed <1.0',hl:['left_ankle','right_ankle']};
   }
   if(kind==='sk'){
-    if(!la||!ra)return{count:poseCount,motion:seen,val:'ankle --',thr:'a hop lifts the ankle >2% of the frame',hl:['left_ankle','right_ankle']};
+    if(!la||!ra||Math.max(la.score,ra.score)<f)
+      return{count:poseCount,motion:seen,val:'ankle --',thr:'a hop lifts the ankle',hl:['left_ankle','right_ankle']};
     var y=(la.y+ra.y)/2;
     if(s.base==null)s.base=y;
     s.base=s.base*0.98+y*0.02;
-    var rise=s.base-y;
-    if(s.phase!=='up'&&rise>0.02){s.phase='up'}
-    else if(s.phase==='up'&&rise<0.005){s.phase='down';if(now-(s.t||0)>220){poseCount++;s.t=now}}
-    return{count:poseCount,motion:seen,val:'ankle lift '+(rise*100).toFixed(1)+'%',thr:'a hop lifts the ankle >2% of the frame',hl:['left_ankle','right_ankle']};
+    var ref=bodyH>0.15?bodyH:0.5;
+    var rise=s.base-y,upT=0.08*ref,downT=0.025*ref;
+    if(s.phase!=='up'&&rise>upT){s.phase='up'}
+    else if(s.phase==='up'&&rise<downT){s.phase='down';if(now-(s.t||0)>220){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen,val:'ankle lift '+(rise*100).toFixed(1)+'%',thr:'a hop lifts the ankle '+Math.round(upT*100)+'% of the frame',hl:['left_ankle','right_ankle']};
+  }
+  if(kind==='cl'){
+    /* Claps are wrists only: no legs, no hips, nothing that needs a full body in frame. The gap
+       between the hands is measured in shoulder widths, so it reads the same near and far. */
+    var swc=(ls&&rs&&ls.score>f&&rs.score>f)?Math.abs(ls.x-rs.x):0;
+    if(!lw||!rw||Math.max(lw.score,rw.score)<f||swc<0.03)
+      return{count:poseCount,motion:seen,val:'hands --',thr:'clap: hands together, then apart',hl:['left_wrist','right_wrist']};
+    var dx=lw.x-rw.x,dy=lw.y-rw.y;
+    var d=Math.sqrt(dx*dx+dy*dy)/swc;
+    if(s.phase!=='close'&&d<0.45){s.phase='close'}
+    else if(s.phase==='close'&&d>0.95){s.phase='open';if(now-(s.t||0)>200){poseCount++;s.t=now}}
+    return{count:poseCount,motion:seen,val:'hands '+d.toFixed(2)+'x apart',thr:'clap: hands together, then apart',hl:['left_wrist','right_wrist']};
   }
   if(kind==='ws'){
     var kaL=angle(lh,lk,la),kaR=angle(rh,rk,ra),ka=kaL!=null?kaL:kaR;
     var sideK=kaL!=null?'left':'right';
-    var sitting=!!(lh&&lk&&lh.score>0.3&&lk.score>0.3&&lh.y>lk.y-0.02);
+    var sitting=!!(lh&&lk&&lh.score>f&&lk.score>f&&lh.y>lk.y-0.02);
     return{count:poseCount,motion:sitting,val:'knee '+(ka==null?'--':Math.round(ka)+'°'),thr:'hold while the hip stays below the knee',hl:[sideK+'_knee']};
   }
   return{count:poseCount,motion:seen};
@@ -504,7 +683,7 @@ var SKEL_BONES=[['left_shoulder','right_shoulder'],
   ['right_hip','right_knee'],['right_knee','right_ankle']];
 var SKEL_JOINTS=['left_shoulder','right_shoulder','left_elbow','right_elbow','left_wrist','right_wrist',
   'left_hip','right_hip','left_knee','right_knee','left_ankle','right_ankle'];
-var skelOn=true,skelSlow=false,skelN=0,skelHas=false,skelLogged=0,skelDraws=0,skelMsAvg=0;
+var skelOn=true,skelSlow=false,skelN=0,skelHas=false,skelLogged=0,skelDraws=0,skelMsAvg=0,skelT=0;
 try{skelOn=localStorage.getItem('tfBones')!=='0'}catch(e){}
 function skelCanvas(){
   var c=$('skel'),v=$('vid'),W=v.clientWidth||window.innerWidth||360,H=v.clientHeight||window.innerHeight||640;
@@ -542,21 +721,29 @@ function drawSkel(kps,info){
   var t0=(window.performance||Date).now();
   var g=skelCanvas(),x=g.x,W=g.W,H=g.H,dpr=g.dpr,v=$('vid'),i,n;
   x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,g.c.width,g.c.height);x.scale(dpr,dpr);
-  var P={};
+  var P={},A={};
+  /* 6.5: every joint that is found is drawn, dimmed by how sure the model is, instead of the whole
+     skeleton disappearing once confidence drops. A faint body with a few bright joints tells the
+     person the app can still see them; a blank screen reads as "it stopped working". */
   for(i=0;i<SKEL_JOINTS.length;i++){
     var k=K(kps,SKEL_JOINTS[i]);
-    if(k&&k.score>=0.3)P[k.name]=skelMap(k.x,k.y,v,W,H);
+    if(k&&k.score>=0.12){
+      P[k.name]=skelMap(k.x,k.y,v,W,H);
+      A[k.name]=Math.min(1,Math.max(0.3,(k.score-0.12)/0.3));
+    }
   }
   x.lineCap='round';x.lineJoin='round';
   for(var pass=0;pass<2;pass++){
-    x.strokeStyle=pass?'#9be7ff':'#00000099';x.lineWidth=pass?3:6;
+    x.lineWidth=pass?3:6;
     for(i=0;i<SKEL_BONES.length;i++){
       var a=P[SKEL_BONES[i][0]],b=P[SKEL_BONES[i][1]];
       if(!a||!b)continue;
+      var al=Math.min(A[SKEL_BONES[i][0]],A[SKEL_BONES[i][1]]);
+      x.strokeStyle=pass?('rgba(155,231,255,'+al.toFixed(2)+')'):('rgba(0,0,0,'+(0.6*al).toFixed(2)+')');
       x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke();
     }
   }
-  for(n in P){x.beginPath();x.arc(P[n][0],P[n][1],3.5,0,7);x.fillStyle='#eaf6ff';x.fill()}
+  for(n in P){x.beginPath();x.arc(P[n][0],P[n][1],3.5,0,7);x.fillStyle='rgba(234,246,255,'+Math.max(0.35,A[n]).toFixed(2)+')';x.fill()}
   var hl=(info&&info.hl)||[],anchor=null;
   for(i=0;i<hl.length;i++){
     var q=P[hl[i]];if(!q)continue;anchor=q;
@@ -567,7 +754,7 @@ function drawSkel(kps,info){
      not seen clearly: a blank overlay would look like the counter has nothing to say. */
   if(info&&info.val&&!anchor)anchor=[W*0.5,H*0.42];
   if(info&&info.val)skelLabel(x,info,anchor,W,H);
-  skelHas=true;
+  skelHas=true;skelT=Date.now();
   /* Cost check. The first draw also pays for creating the 2D context, so it is not counted.
      If the average goes over 2 ms the overlay drops to every second set of keypoints, and it
      comes back up again if the phone turns out to be fast enough after all. */
@@ -595,36 +782,53 @@ function applyCount(r){
 function tick(){
   var v=$('vid');if(!v.videoWidth||done||!seq||!seq[step])return;
   var kind=seq[step].k;
-  if(POSE&&kind!=='cl'){
+  /* A pose call that never settles must not freeze the overlay and the count for the rest of the
+     set. If one has been in flight for 2.5 s, drop it and carry on with the next frame. */
+  if(poseBusy&&poseT0&&Date.now()-poseT0>2500){poseBusy=false;jslog('a pose call stalled for 2.5s, carrying on')}
+  if(POSE){
     if(poseBusy)return;
-    poseBusy=true;
-    if(!poseState.logged){poseState.logged=1;jslog('step '+kind+' counting with pose')}
-    var src=adaptLight(v);
+    poseBusy=true;poseT0=Date.now();
+    var lm=measureLight(v);
+    lightAvg=lightAvg?lightAvg*0.7+lm*0.3:lm;
+    if(camFacing==='back'){
+      if(lightAvg<70&&!torchOn)setTorch(true);
+      else if(lightAvg>118&&torchOn)setTorch(false);
+    }
+    var f=prepareFrame(v);
+    if(!f){poseBusy=false;return}
+    if(sharpN++%10===0){
+      sharpLast=measureSharp(f.canvas);
+      if(lightAvg>55&&sharpLast<8)softStreak++;
+      else if(sharpLast>=7)softStreak=0;
+    }
+    if(!poseState.logged){poseState.logged=1;jslog('step '+kind+' counting with pose, frame '+Math.round(f.w)+'x'+Math.round(f.h)+' of '+f.vw+'x'+f.vh+(roi?' (cropped to the body)':''))}
     var t0=Date.now();
-    POSE.estimatePoses(src,{maxPoses:1,flipHorizontal:true}).then(function(p){
+    POSE.estimatePoses(f.canvas,{maxPoses:1,flipHorizontal:false}).then(function(p){
       poseMs=Date.now()-t0;
       var kps=p&&p[0]&&p[0].keypoints;
-      if(kps){var sw=src.videoWidth||src.width||1,sh=src.videoHeight||src.height||1;
-        for(var ki=0;ki<kps.length;ki++){kps[ki].x=kps[ki].x/sw;kps[ki].y=kps[ki].y/sh}}
+      if(kps){
+        unmapKps(kps,f);
+        var bb=boxOf(kps);
+        if(camFacing==='user')for(var ki=0;ki<kps.length;ki++)kps[ki].x=1-kps[ki].x;
+        if(bb){roi=bb;roiMisses=0}else{roiMisses++;if(roiMisses>=2){roi=null;roiMisses=0}}
+      }
       var best=0;
       if(kps)for(var i=0;i<kps.length;i++)if(kps[i].score>best)best=kps[i].score;
-      if(best<0.25){
+      /* A body that fills less of the frame scores lower even when it is tracked well, so the bar
+         for "seen" follows how big the person is. */
+      var bb2=kps?boxOf(kps):null;
+      poseFloor=(bb2&&bb2.h<0.5)?0.13:0.22;
+      if(best<poseFloor){
         noPoseFrames++;
-        if(noPoseFrames===18){
-          darkWarned=true;
-          $('hint').textContent='Too dark to see you - turn a light on, or step into a brighter spot.';
-          jslog('low light: no body found for 18 frames, light '+Math.round(lightAvg)+', torch '+(torchOn?'on':'off'));
-        }
-      }else{
-        noPoseFrames=0;
-        if(darkWarned){darkWarned=false;$('hint').textContent=HINTS[kind]||'Follow the demo. Each clear rep counts.'}
-      }
+        if(noPoseFrames>=6&&darkWarned!==true&&lightAvg<62){darkWarned=true;jslog('low light: no body found, light '+Math.round(lightAvg)+', torch '+(torchOn?'on':'off'))}
+      }else{noPoseFrames=0;darkWarned=false}
       var r=kps?poseStep(kind,kps):{count:poseCount,motion:false};
       applyCount(r);
-      if(kps&&skelOn&&kind!=='cl'){skelN++;if(!(skelSlow&&(skelN%2)))drawSkel(kps,r)}
-      else clearSkel();
+      if(kps&&skelOn){skelN++;if(!(skelSlow&&(skelN%2)))drawSkel(kps,r)}
+      else if(Date.now()-(skelT||0)>1200)clearSkel();
+      diagnose(kind,kps,best);
       poseBusy=false;
-    }).catch(function(){poseBusy=false;moveTick(v)});
+    }).catch(function(e){poseBusy=false;poseT0=0;jslog('pose error: '+(e&&e.message?e.message:e));moveTick(v)});
     return;
   }
   moveTick(v);
@@ -664,6 +868,9 @@ $('skeltog').onclick=function(){
   jslog('skeleton overlay '+(skelOn?'on':'off'));
 };
 $('skeltog').textContent=skelOn?'Bones on':'Bones off';
+/* 6.5: front or back, switchable mid-set. The choice is remembered for the next alarm too. */
+$('camsw').textContent='Camera: '+camName();
+$('camsw').onclick=function(){switchCam()};
 $('stopdemo').onclick=function(){
   var d=$('demo');try{d.pause()}catch(e){}
   d.style.display='none';d.removeAttribute('src');

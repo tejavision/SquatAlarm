@@ -99,3 +99,38 @@ push-ups, ankles for jumping jacks and skipping).
 - Keypoints are normalised to 0..1 right after inference. Before this, the skipping and wall-sit
   rules compared against 0.02 in raw pixel coordinates, which made the wall sit read "sitting"
   almost always and skipping count on any wobble. Both thresholds now mean what they say.
+
+# 6.5 (29 Dec 2026) — both cameras, framing guidance, counting at distance
+
+His voice note that morning: the skeleton is not picking up his bones, the workout is not counting,
+only half his legs are in view, head/wrists/shoulders are not tracked, the camera is blurry, and he
+wants to choose front or back.
+
+1. **Camera choice.** `startCam()` asks for `facingMode` `back` (new default) or `user`, at
+   1280x720 with continuous autofocus where the device offers it. The choice is saved in
+   `localStorage` (`tfCam`) and applies to the ring screen and the test alarm. A "Camera: back/front"
+   button on the ring screen switches mid-set without losing the reps already counted. The preview
+   is mirrored for the front camera only, and the model is fed the unmirrored frame; keypoints are
+   mirrored after unmapping so the bones sit on the body in both modes. The torch is only used on
+   the back camera (a front camera has no flash, and the native fallback would light the wrong way).
+2. **Framing guidance.** A `#guide` strip under the exercise hint says what to fix in plain words:
+   "Only your top half is in view. Step back until your feet are visible, and prop the phone up
+   instead of holding it", "You are small in the frame. Move closer", "Too dark to see you", "The
+   picture is soft. Wipe the lens". Each condition must hold for several frames, and the message
+   clears as soon as the picture is usable, so one bad frame cannot leave a warning on screen.
+3. **Skeleton.** Joints are drawn from score 0.12 upward, dimmed by confidence, instead of the whole
+   skeleton vanishing below 0.3. The last drawing is kept for 1.2 s when a frame finds nobody. A pose
+   call that stalls for 2.5 s is abandoned instead of freezing the overlay for the rest of the set.
+   Claps are now counted from the wrists (distance in shoulder widths) instead of the movement
+   fallback, so push-ups and claps need only the upper body.
+4. **Counting at distance.** The frame handed to the model is cropped to the body found in the
+   previous frame (square crop, so joint angles are not distorted), which makes a person 2-3 m away
+   as large in the 256x256 input as one at arm's length. The "joint is seen" score floor drops from
+   0.22 to 0.13 when the body fills less than half the frame, and the skipping hop threshold is now a
+   fraction of body height instead of a fixed 2% of the frame.
+
+Verified in headless Chrome (no device): the pose model runs, the skeleton aligns on a still frame,
+squats count at arm's length and at 42% frame height (3 reps each in the same window), the framing
+message appears when the legs are cut out of frame, camera switching restarts the stream with the
+right facing mode and keeps the count, and each guidance branch was exercised directly.
+Not verifiable without his phone: the real camera, the torch, autofocus, alarms and the lock screen.
